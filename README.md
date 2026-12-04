@@ -208,7 +208,7 @@ OK SD DEL LOG_0007.CSV FREE:29803MB                          (ERR SD DEL ... for
 - A download can be resumed from any byte offset (`SD GET <file> <offset>`), so a dropped link only
   costs the rest of the file. The GUI checks every `SDD` offset and resumes by itself.
 - Lines are paced to the link's free buffer, so telemetry and commands keep flowing during a download,
-  and recording can go on meanwhile. Measured with a 47 kB file: 0.4 s over USB, 3.5 s over BLE (about 13 kB/s).
+  and recording can go on meanwhile. Measured: a 47 kB file in 0.4 s over USB; over BLE about 13-24 kB/s depending on the PC adapter and link settings (47 kB in 3.5 s from a test script, 62 kB in 2.6 s from the GUI).
 
 ## LCD and touch control
 
