@@ -13,11 +13,14 @@ void PowerSense::begin(int pinVin, int pinI, int pinVa, int pinVb) {
     _lastIUs = _lastVUs = _winStartUs = now;
 }
 
-float PowerSense::calibrateZero(int samples) {
+bool PowerSense::calibrateZero(float* measuredMv, int samples) {
     uint32_t sum = 0;
     for (int i = 0; i < samples; i++) sum += analogReadMilliVolts(_pinI);
-    _zeroMv = (float)sum / samples;
-    return _zeroMv;
+    const float mv = (float)sum / samples;
+    if (measuredMv) *measuredMv = mv;
+    if (fabsf(mv - PS_I_ZERO_MV) > PS_I_ZERO_TOL_MV) return false;
+    _zeroMv = mv;
+    return true;
 }
 
 bool PowerSense::update() {
@@ -36,7 +39,10 @@ bool PowerSense::update() {
 
     if (now - _lastVUs >= PS_V_SAMPLE_US) {
         _lastVUs = now;
-        _sumVin += analogReadMilliVolts(_pinVin);
+        const uint32_t vinMv = analogReadMilliVolts(_pinVin);
+        _vinLast = vinMv * (PS_DIVIDER_RATIO / 1000.0f);
+        _vNew = true;
+        _sumVin += vinMv;
         _sumVa  += analogReadMilliVolts(_pinVa);
         _sumVb  += analogReadMilliVolts(_pinVb);
         _nV++;

@@ -110,7 +110,9 @@ bool HBridge::_build() {
     }
     if (!_timer) { _err = "no MCPWM timer for this frequency"; return false; }
 
-    uint64_t dt = ((uint64_t)_dtNs * _resHz + 500000000ULL) / 1000000000ULL;
+    // Rounded up: at low square frequencies the timer is coarse (50 Hz runs at
+    // 2 MHz, 500 ns ticks) and rounding to nearest made DT 700 only 500 ns.
+    uint64_t dt = ((uint64_t)_dtNs * _resHz + 999999999ULL) / 1000000000ULL;
     _dtTicks = dt < 1 ? 1 : (uint32_t)dt;
 
     const int32_t peak = spwm ? (int32_t)(_periodTicks / 2) : (int32_t)_periodTicks;
@@ -260,7 +262,8 @@ bool HBridge::setMode(HBMode mode) {
 
 bool HBridge::setFrequency(float hz) {
     if (_mode == HBMode::Spwm) {
-        if (hz < HB_FOUT_MIN_HZ || hz > HB_FOUT_MAX_HZ || hz > _fcHz / 10.0f) return false;
+        // written so NaN fails (x < lo || x > hi is false for NaN)
+        if (!(hz >= HB_FOUT_MIN_HZ && hz <= HB_FOUT_MAX_HZ && hz <= _fcHz / 10.0f)) return false;
         _foutHz = hz;
         _updatePhaseStep();
         return true;
@@ -324,8 +327,15 @@ bool HBridge::setSquareTiming(float tonUs, float toffUs) {
     return setSquare(1e6f / periodUs, tonUs / periodUs);
 }
 
+// SPWM: the compares are clamped to [DT, peak - DT], so DT must stay a small
+// part of the carrier period or the output collapses. Limit: 10 % of it.
+bool HBridge::_spwmDtValid(uint32_t fcHz, uint32_t dtNs) {
+    return (uint64_t)dtNs * fcHz <= 100000000ULL;
+}
+
 bool HBridge::setCarrier(uint32_t hz) {
     if (hz < HB_FC_MIN_HZ || hz > HB_FC_MAX_HZ || _foutHz > hz / 10.0f) return false;
+    if (!_spwmDtValid(hz, _dtNs)) return false;
     _fcHz = hz;
     if (_mode != HBMode::Spwm) return true;
     return _restartIfRunning();
@@ -334,18 +344,19 @@ bool HBridge::setCarrier(uint32_t hz) {
 bool HBridge::setDeadTimeNs(uint32_t ns) {
     if (ns < HB_DT_MIN_NS || ns > HB_DT_MAX_NS) return false;
     if (!_sqValid(_sqHz, _sqDuty, ns)) return false;   // Ton/Toff must stay > 2 x DT
+    if (!_spwmDtValid(_fcHz, ns)) return false;        // and <= 10 % of the SPWM carrier period
     _dtNs = ns;
     return _restartIfRunning();
 }
 
 bool HBridge::setModulation(float m) {
-    if (m < 0.0f || m > HB_MAX_MOD) return false;
+    if (!(m >= 0.0f && m <= HB_MAX_MOD)) return false;   // NaN fails
     _modTarget = m;
     return true;
 }
 
 bool HBridge::setRampPerSec(float perSec) {
-    if (perSec <= 0.0f || perSec > 100.0f) return false;
+    if (!(perSec > 0.0f && perSec <= 100.0f)) return false;   // NaN fails
     _rampPerS = perSec;
     return true;
 }

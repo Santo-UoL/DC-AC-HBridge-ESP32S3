@@ -73,6 +73,10 @@ public:
     float       getToffUs() const      { return 1e6f / _sqHz * (1.0f - _sqDuty); }
     uint32_t    getDeadTimeNs() const  { return _dtNs; }
     uint32_t    getDeadTimeTicks() const { return _dtTicks; }
+    // dead time actually applied while running (rounded up to whole ticks)
+    uint32_t    getDeadTimeActualNs() const {
+        return _resHz ? (uint32_t)((uint64_t)_dtTicks * 1000000000ULL / _resHz) : _dtNs;
+    }
     float       getModTarget() const   { return _modTarget; }
     float       getModActual() const   { return _modActual; }
     float       getRampPerSec() const  { return _rampPerS; }
@@ -88,6 +92,7 @@ private:
     void _updatePhaseStep();
     float    _sqMinPulseUs(uint32_t dtNs) const;
     bool     _sqValid(float hz, float duty, uint32_t dtNs) const;
+    static bool _spwmDtValid(uint32_t fcHz, uint32_t dtNs);
     uint32_t _sqCompare(uint32_t periodTicks) const;
     static bool _onEmpty(mcpwm_timer_handle_t timer,
                          const mcpwm_timer_event_data_t* edata, void* ctx);

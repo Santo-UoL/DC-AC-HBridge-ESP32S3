@@ -41,11 +41,16 @@
 #define HOLD_REPEAT_MS     110
 #define HOLD_FAST_MS       2000    // after this the step grows x10 (x5 for some)
 #define START_ARM_MS       3000    // START must be tapped twice within this time
+#define TAP_GUARD_MS       300     // START / REC: taps on the same button closer than this are one press,
+                                   // and a press that starts this soon after a lift continues it
+#define REC_TAP_LOCK_MS    1500    // REC: no new REC command this long after one was sent
 #define MSG_SHOW_MS        3500
 
-#define GRAPH_LEN          300     // trend history: one sample per 200 ms window = 60 s
+#define GRAPH_PER_S        10      // trend samples per second: one per 100 ms PowerSense window
+#define GRAPH_LEN          600     // trend history = 60 s
 #define UI_CMD_LEN         32      // commands from the touchscreen, same text as serial
 #define UI_CMD_QUEUE       8
+#define UI_ILIM_MAX        3.4f    // -/+ stops here; main.cpp accepts ILIM below 3.5 A
 
 // Everything the screen shows. main.cpp fills it; the display task copies it.
 struct StatusSnapshot {
@@ -61,6 +66,7 @@ struct StatusSnapshot {
     float    ilimA, vmaxV;
     const char* fault;   // "NONE" when healthy; must point to a string literal
     bool     recording;  // SD card recording
+    bool     bleConnected;
     bool     recBusy;    // REC start/stop in progress
     uint32_t recSec;     // seconds since recording started
     uint32_t seq;        // PowerSense window counter; a new value = a new graph sample
@@ -92,6 +98,12 @@ public:
     // Last swipe seen by the task, for logging from loop(). Clears it.
     SwipeEvent takeSwipe();
 
+    // The orientation changed and should go to NVS. loop() asks, and writes it
+    // with saveRotation() only when a flash write can't upset the bridge
+    // (an NVS write from the display task could land just after an SPWM start).
+    bool takeRotationSave();
+    void saveRotation();
+
     void setBacklight(bool on);
 
     // Editable settings, in the order of the SET page rows.
@@ -109,7 +121,7 @@ private:
     bool _pollTouch(uint32_t now, const StatusSnapshot& s);
     bool _readTouch(int16_t& px, int16_t& py, uint8_t& count);
     void _toScreen(int16_t px, int16_t py, int16_t& x, int16_t& y) const;
-    void _release(uint32_t now, const StatusSnapshot& s);
+    void _release(uint32_t now, const StatusSnapshot& s, bool forced = false);
     void _onTap(uint8_t zone, const StatusSnapshot& s, uint32_t now);
     void _step(const StatusSnapshot& s, int dir, bool fast);
     void _post(const char* cmd);
@@ -148,7 +160,7 @@ private:
     volatile uint8_t _rotation = LCD_DEFAULT_ROTATION;
     volatile int8_t  _requestedRotation = -1;
     volatile SwipeEvent _swipe = SwipeEvent::None;
-    bool _saveRotation = false;   // NVS write waits until the bridge is off
+    volatile bool _saveRotation = false;   // set by the task, written to NVS by loop()
 
     // UI state (display task only)
     uint8_t  _page = 0;           // 0 = STATUS, 1 = SET, 2 = GRAPH
@@ -161,7 +173,12 @@ private:
     uint32_t _lastSeq = 0;
     uint8_t  _selRow = 1;         // SET page: selected row (FREQ)
     uint32_t _armMs = 0;          // START armed at this time
-    float    _editVal = 0.0f;     // value being stepped with -/+
+    uint8_t  _guardZone = 0;      // last START / REC tap (see TAP_GUARD_MS)
+    uint32_t _guardMs = 0;
+    uint32_t _recSentMs = 0;      // last REC command from the screen, 0 = none
+    float    _postedVal = 0.0f;   // last value sent with -/+ during this press
+    bool     _postedValid = false;
+    bool     _holdStop = false;     // the bridge refused a step: no more repeats this press
     char     _localMsg[32] = "";
     uint32_t _localMsgMs = 0;
 
@@ -170,6 +187,9 @@ private:
 
     // touch tracking (display task only), screen coordinates
     bool     _down = false;
+    bool     _needLift = false;    // after a forced release: no new press until the chip reports none
+    bool     _contPress = false;   // this press began right after a lift (contact dropout)
+    uint32_t _lastUpMs = 0;
     uint8_t  _lastEvent = 0;
     uint16_t _intCount = 0;
     bool     _moved = false;

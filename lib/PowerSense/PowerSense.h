@@ -13,11 +13,12 @@
 #define PS_SHUNT_OHMS      0.020f                        // R13, between PHA and OUTA
 #define PS_INA_GAIN        20.0f                         // INA240A1
 #define PS_I_ZERO_MV       1650.0f   // REF1 = 3V3, REF2 = GND -> 3V3/2 at 0 A
+#define PS_I_ZERO_TOL_MV   150.0f    // CAL refuses an offset further off than this (dead INA240, current flowing)
 // + current flows PHA -> OUTA (leg A sourcing into the load)
 
 #define PS_I_SAMPLE_US     250       // current sample every 250 us (4 kHz)
 #define PS_V_SAMPLE_US     2000      // voltages every 2 ms
-#define PS_WINDOW_US       200000    // averages / RMS published every 200 ms
+#define PS_WINDOW_US       100000    // averages / RMS published every 100 ms (5 cycles at 50 Hz)
 
 class PowerSense {
 public:
@@ -29,10 +30,16 @@ public:
     bool update();
 
     // Blocking (~10 ms). Only with the bridge off: measures the 0 A offset.
-    float calibrateZero(int samples = 256);
+    // An offset outside PS_I_ZERO_MV +- PS_I_ZERO_TOL_MV is not applied (the
+    // previous one stays) and false is returned; measuredMv gets the reading.
+    bool calibrateZero(float* measuredMv = nullptr, int samples = 256);
 
     float getLastCurrent() const { return _iLast; }  // newest sample, A
     bool  hasNewCurrent()        { bool f = _iNew; _iNew = false; return f; }
+
+    // newest VIN sample (every 2 ms), for a fast overvoltage check
+    float getLastVin() const { return _vinLast; }
+    bool  hasNewVin()        { bool f = _vNew; _vNew = false; return f; }
 
     float getVin() const   { return _vin; }    // window averages, V
     float getVa() const    { return _va; }
@@ -54,6 +61,8 @@ private:
     uint32_t _lastIUs = 0, _lastVUs = 0, _winStartUs = 0;
     float _iLast = 0.0f;
     bool  _iNew = false;
+    float _vinLast = 0.0f;
+    bool  _vNew = false;
 
     // window accumulators
     double _sumI = 0, _sumI2 = 0, _sumVin = 0, _sumVa = 0, _sumVb = 0;

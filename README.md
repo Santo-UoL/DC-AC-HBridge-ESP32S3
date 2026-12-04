@@ -54,7 +54,37 @@ this also happens while the output runs (the square wave is pure MCPWM hardware)
 until the bridge is OFF, because a flash write would freeze the sine interrupt for a moment.
 The bridge always boots OFF.
 
+## Protection and failsafes
+
+| | |
+|---|---|
+| Overcurrent | 4 kHz current samples, two in a row over `ILIM` trip `FAULT:OVERCURRENT`. `ILIM` is limited to 0.1-3.5 A: the INA240 output saturates near +3.6 A, so a higher limit could never trip |
+| Overvoltage | every 2 ms VIN sample, two in a row over `VMAX` trip `FAULT:OVERVOLTAGE` (was the 100 ms average); `ON` is refused while VIN > VMAX |
+| BLE link lost | output turned on over BLE is stopped when that BLE link drops (`FAULT:BLE LINK LOST`): the GUI and its STOP button are gone. Output started from the screen or USB keeps running |
+| Restart failed | `MODE`/`F`/`DT`/`FC` restart a running bridge; if that fails the output is off and `FAULT:START FAILED` is set |
+| Watchdog | `loop()` (which runs the protection) must come round within 1 s, else the chip resets; the gates are parked low at boot and the bridge stays OFF. `VER` shows `RESET:<reason>` and the boot log warns after a watchdog or panic reset |
+| Input checks | every setter refuses NaN (`M NAN` used to pass and was saved); command lines that are too long (serial 95, BLE 47 characters) are refused, never cut off and run; `CAL` keeps the old offset if the reading is more than 150 mV from 1650 mV (dead INA240 or current flowing) |
+| Dead time | rounded up to whole timer ticks, never down (at 50 Hz SQ the tick is 500 ns); in SPWM `DT` must stay at or below 10 % of the carrier period (`DT` x `FC` <= 1e8), so the sine can't collapse |
+| Touch | START needs two separate taps; a press that starts within 300 ms of a lift is the same press (the chip drops contact for a moment), a hold longer than 8 s is cut off without a tap and nothing is accepted until the finger lifts, and leaving the STATUS page disarms START. A held -/+ stops at the first step the bridge refuses |
+
+All faults latch until `CLR` (or **CLEAR** on the screen).
+
+Known limits, not fixed in firmware:
+- Software protection takes at least 0.5 ms; it will not save the FETs from a hard short. The shunt only sees
+  leg A, so shoot-through or an OUTB-to-GND short is invisible. A comparator into an MCPWM fault input
+  (`mcpwm_new_gpio_fault` + brake) would be the hardware fix.
+- A flash write stalls both cores for a few ms (up to tens of ms for an erase). Settings are saved while the
+  square wave runs, so the protection checks pause for that moment; NimBLE also writes the bond to flash when
+  a PC pairs or re-subscribes, which in SPWM freezes the sine interrupt for that moment.
+- The square wave starts at full volt-seconds (no soft start) and DUTY other than 50 % puts DC on the load.
+- BLE characteristics are not encrypted: anyone in range can connect and send commands. Output turned on
+  that way still stops when that link drops.
+
 ## Serial commands (115200, USB CDC)
+
+Output to USB never waits: with the cable plugged in but no program reading the port, it is dropped
+(a 4 KB buffer keeps bursts like `HELP` whole for a reader). Before, each line waited up to 2 s for
+a reader, which stalled `loop()` (telemetry and BLE arrived every ~2 s, sampling and protection paused).
 
 | Command | |
 |---|---|
@@ -68,15 +98,17 @@ The bridge always boots OFF.
 | `M <0..0.95>` | SPWM modulation index |
 | `RAMP <1/s>` | how fast M follows its target |
 | `DT <ns>` | dead time, 50-5000 |
-| `ILIM <A>` | software overcurrent trip (default 3 A) |
+| `ILIM <A>` | software overcurrent trip, 0.1-3.5 (default 3 A) |
 | `VMAX <V>` | software VIN trip (default 16 V) |
-| `CAL` | re-measure the 0 A offset (bridge off) |
+| `CAL` | re-measure the 0 A offset (bridge off; refused if more than 150 mV from 1650 mV) |
 | `CLR` | clear a fault |
-| `TEL <ms>` / `TEL OFF` | telemetry period (default 200 ms) |
-| `REC ON [ms]` / `REC OFF` / `REC` | record to the SD card (default one row per 200 ms), stop, status |
+| `TEL <ms>` / `TEL OFF` | telemetry period, 20-60000 ms (default 100 ms) |
+| `REC ON [ms]` / `REC OFF` / `REC` | record to the SD card (default one row per 100 ms), stop, status; a repeated `REC ON` keeps the open file |
+| `SD LS` / `SD GET <file> [offset]` / `SD STOP` / `SD DEL <file>` | list, download, cancel a download, delete the card's files (see "SD card files over the link") |
 | `ROT <0..3>` | LCD orientation (same as swiping) |
+| `BLE` | BLE link status: name, address, connected, subscribed, MTU, connection interval, TX counters (`CMDDROP`: commands lost to a full queue), PHY |
 | `TDBG ON` / `TDBG OFF` | log every touch press/release (position, zone, hold time) |
-| `STAT`, `VER`, `HELP` | |
+| `STAT`, `VER`, `HELP` | `VER` also shows `RESET:<reason> UPTIME:<s>` |
 
 Telemetry line:
 
@@ -84,7 +116,7 @@ Telemetry line:
 RUN:1 MODE:SQ F:20000.000 D:80.0 TON:40.00 TOFF:10.00 FC:20000 M:0.000/0.800 DT:300 VIN:7.02 VA:3.51 VB:3.49 I:0.002 IRMS:1.234 IPK:2.100 FLT:NONE REC:0
 ```
 
-`VA`/`VB`/`I` are 200 ms averages, `IRMS`/`IPK` are over the same window (current sampled at 4 kHz).
+`VA`/`VB`/`I` are 100 ms averages, `IRMS`/`IPK` are over the same window (current sampled at 4 kHz).
 Changing `MODE`, `FC` or `DT` while running restarts the bridge.
 
 `OFF` first turns both low sides on for 50 us (the load current freewheels), then turns all four gates off.
@@ -97,6 +129,37 @@ Changing `MODE`, `FC` or `DT` while running restarts the bridge.
 - **Protection is software only.** Overcurrent is checked on 4 kHz samples and needs two in a row over
   `ILIM`; it will not save the FETs from a hard short. The INA240 output saturates at about +3.6 A / −4.1 A.
 - J4.4 ties the Waveshare 3V3 to the PCB 3V3 rail. With USB plugged in as well, both regulators drive that rail.
+## BLE link to a GUI
+
+The board advertises as **DCAC-HBridge** with the Nordic UART Service (same UUIDs as the smart-dressing
+firmware, NimBLE-Arduino 2.x), so any NUS client (a PC GUI, nRF Connect, Serial Bluetooth Terminal) can drive it.
+
+| Characteristic | UUID | |
+|---|---|---|
+| service | `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` | |
+| RX (write) | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | GUI -> board: the same text commands as the serial console (`F 1000`, `ON`, `REC ON`, ...), one per line or one per write |
+| TX (notify) | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | board -> GUI: everything the serial console prints (replies, telemetry, events), lines ending in `\n`, split into MTU-sized notifies |
+
+- Join the notifies and split on newlines; telemetry lines start with `RUN:` (every `TEL` ms, default 100 ms),
+  replies with `OK` / `ERR`, and each command is echoed as `> F 1000 (ble)`.
+- A command line is at most 47 characters (longer: `ERR line too long`). Up to 16 lines wait in a queue; more in
+  one burst are lost and reported as `ERR BLE command queue full, N command(s) lost`.
+- The MTU is raised to 247, so a telemetry line usually arrives in one notify.
+- Just Works bonding (no PIN), like smart-dressing: Windows needs a bond for GATT discovery. The characteristics
+  are not encrypted, so anyone in range can connect and send commands, including `ON`.
+- Output is queued in a 4 KB ring and sent from `loop()`; when NimBLE is out of buffers the chunk waits and is
+  sent again (a burst like `HELP` or `VER` arrives whole). If the ring is full, a whole line is dropped and counted.
+- 3 s after the GUI subscribes the board asks for data length extension (251 bytes, so a telemetry line is one
+  radio packet instead of seven), 2M PHY and a 15-20 ms connection interval. Without this, a PC whose Bluetooth
+  radio also serves a mouse delivered a line every ~2 s (`BUSY` climbing, broken chart lines in the GUI). The PC
+  may refuse some of it (a MediaTek adapter kept 1M PHY). Each change prints `BLE:PARAMS ITV:... LAT:... TO:... PHY:tx/rx`.
+- `BLE` prints the link status in three lines: `CONN`, `SUB` (notifications on), `MTU`, `ITV` / `LAT` / `TO`
+  (connection interval, latency, supervision timeout); `BLETX` with `SENT` notifies, `BUSY` (waits for
+  buffers), `ERR`/`RC` (other NimBLE errors), `DROP` (lines dropped), `Q` (bytes queued); `BLELINK` with `PHY`
+  (1 = 1M, 2 = 2M, 0 = not reported) and the results of the DLE / PHY requests (0 = accepted, 1 = not asked
+  yet). `VER` shows the address. While a GUI is connected the LCD draws a blue
+  ring round the ON/OFF pill (portrait: round the state lamp).
+
 ## SD card recording
 
 The TF slot of the Waveshare board (SDMMC 4-bit: CLK 16, CMD 15, D0 17, D1 18, D2 13, D3 14; FAT32 card)
@@ -109,31 +172,70 @@ time_s,millis,run,mode,f_hz,duty_pct,ton_us,toff_us,m,dt_ns,vin_v,va_v,vb_v,i_av
 0.000,51234,0,SQ,9700.000,50.0,51.55,51.55,0.000,300,0.030,0.440,0.000,0.0070,0.0080,0.0270,NONE,REC ON FW 0.5.0
 ```
 
-- One row per 200 ms PowerSense window (or every `ms`, 200-60000), with the 200 ms averages, RMS and peak.
+- One row per 100 ms PowerSense window (or every `ms`, 100-60000), with the 100 ms averages, RMS and peak.
 - Extra rows with the `event` column filled are added for ON/OFF, faults, CLR, every setting change
   (the command text, from touch or serial) and REC ON/OFF.
 - The card is mounted at REC ON and unmounted at REC OFF, so take it out only when recording is off.
   Data is flushed to the card every second. A missing or full card shows as an error on the LCD.
 - Card writes run in their own task on core 0, so a slow card never delays the protection checks in `loop()`.
 
+### SD card files over the link
+
+The GUI's **SD Card** tab uses these commands; they work over USB serial and BLE. Replies go only to
+the link that asked. File names are 8.3 names in the card's root (`LOG_0005.CSV`); the card is mounted
+for the job and unmounted again after 5 s idle (unless recording).
+
+```
+SD LS
+SDLS:BEGIN N:6 TOTAL:6 CARD:29821MB FREE:29803MB REC:-      (REC: the file being recorded, or -)
+SDFILE:LOG_0001.CSV SIZE:2999                                (up to 64 files)
+SDLS:END
+
+SD GET LOG_0005.CSV [offset]
+SDGET:BEGIN LOG_0005.CSV SIZE:47360 OFFSET:0
+SDD:0 dGltZV9zLG1pbGxpcy...                                  (byte offset, base64 of up to 168 bytes)
+SDD:168 ...
+SDGET:END LOG_0005.CSV SIZE:47360                            (or SDGET:ERR <why> / SDGET:ABORT <file> stopped|timeout|link lost)
+
+SD DEL LOG_0007.CSV
+OK SD DEL LOG_0007.CSV FREE:29803MB                          (ERR SD DEL ... for a missing file or the one being recorded)
+```
+
+- A read error mid-file is `SDGET:ERR <file> read failed`, never a short `END`. A download with no progress
+  for 10 s (nobody reading the USB port) is aborted, and one over BLE is aborted at once when the link drops
+  or reconnects, so the card is never left busy for other `SD` commands.
+- `SD DEL` refuses the file being recorded (compared without case) and names ending in a dot.
+- A download can be resumed from any byte offset (`SD GET <file> <offset>`), so a dropped link only
+  costs the rest of the file. The GUI checks every `SDD` offset and resumes by itself.
+- Lines are paced to the link's free buffer, so telemetry and commands keep flowing during a download,
+  and recording can go on meanwhile. Measured with a 47 kB file: 0.4 s over USB, 3.5 s over BLE (about 13 kB/s).
+
 ## LCD and touch control
 
 The on-board 1.47" LCD (JD9853, 172x320) is a touch control panel with three tabs at the top and the
-output state on the right (**OUTPUT ON** green, **OFF** grey, **FAULT** red; tap it while running to stop;
-in portrait it is a coloured lamp).
+output state on the right (**ON** green, **OFF** grey, **FAULT** red; tap it while running to stop;
+in portrait it is a coloured lamp). The tabs are separated by thin `|` lines; a blue ring round the
+pill (or lamp) means a BLE GUI is connected, and a blinking red dot means recording.
 
-- **STATUS**: mode and output frequency, a live picture of the waveform (Ton/Toff to scale for SQ,
-  the sine for SPWM) with Ton, Toff and duty below it, VIN and I RMS, VA/VB/I peak, DT, ILIM, VMAX,
-  the **REC** button (SD card recording), and the big button: **START** (tap twice within 3 s: the first tap arms it, START?), **STOP**
-  (one tap), or **CLEAR** when a fault is active.
+- **STATUS**: only what is needed at a glance: mode chip (SQ / SPWM) and output frequency, a live
+  picture of the waveform (Ton/Toff to scale for SQ, the sine for SPWM) with +Ton / -Toff (SPWM: M and FC)
+  below it, VIN and I RMS in two cards, the **REC** button (SD card recording), and the big button:
+  **START** (tap twice within 3 s: the first tap arms it, START?), **STOP** (one tap), or **CLEAR** when a
+  fault is active. VA/VB, I peak, I avg, DT and ILIM are on the GRAPH and SET pages, in the CSV and in the
+  telemetry. Taps on START or REC closer than 300 ms count as one press, and so does a press that starts
+  within 300 ms of a lift (the touch chip can drop the contact for a moment); REC ignores taps for 1.5 s
+  after it sent a command.
 - **GRAPH**: trend charts of VIN (top) and current (bottom: I RMS bright, I peak dim), one point per
-  200 ms window, newest on the right. Each chart autoscales from 0 (1-2-5 full scale, label on the left);
+  100 ms window, newest on the right. Each chart autoscales from 0 (1-2-5 full scale, label on the left);
   a green strip under the current chart marks when the output was on. Tap a chart to switch the span
   between 10, 30 and 60 s. The history (60 s) is kept while you are on other pages.
 - **SET**: the settings list (SQ: mode, frequency, T on, T off, duty, dead time, I limit; SPWM: mode,
   frequency, modulation index, carrier, ramp, dead time, I limit). Tap a row, then **-** / **+**.
   Each tap is about 1 % (fixed steps for duty, DT, ILIM, M, FC, RAMP); hold to repeat, and after 2 s
-  the step grows x10. On the mode row the buttons read SQ / SPWM (mode changes only while OFF).
+  the step grows x10. A hold stops at the first value the bridge refuses (limits that depend on other
+  settings, like Ton/Toff against the dead time). On the mode row the buttons read SQ / SPWM (mode changes
+  only while OFF; holding them does not repeat). In portrait, long labels are shortened (Freq, DT, ...)
+  when the value needs the room, and a long error message wraps onto two lines.
 
 The touchscreen sends the same text commands as the serial port (each is echoed as `> F 1000 (touch)`),
 so limits and errors are the same; an error shows as a red line at the top for a few seconds.
