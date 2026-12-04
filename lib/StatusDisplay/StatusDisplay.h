@@ -43,6 +43,7 @@
 #define START_ARM_MS       3000    // START must be tapped twice within this time
 #define MSG_SHOW_MS        3500
 
+#define GRAPH_LEN          300     // trend history: one sample per 200 ms window = 60 s
 #define UI_CMD_LEN         32      // commands from the touchscreen, same text as serial
 #define UI_CMD_QUEUE       8
 
@@ -62,6 +63,7 @@ struct StatusSnapshot {
     bool     recording;  // SD card recording
     bool     recBusy;    // REC start/stop in progress
     uint32_t recSec;     // seconds since recording started
+    uint32_t seq;        // PowerSense window counter; a new value = a new graph sample
     char     msg[32];    // last error from the command handler
     uint32_t msgMs;      // millis() when msg was set
 };
@@ -97,7 +99,7 @@ public:
 
 private:
     // Touch targets, registered while drawing and hit-tested on touch.
-    enum Zone : uint8_t { Z_NONE, Z_TAB_STATUS, Z_TAB_SET, Z_PILL, Z_RUN, Z_REC, Z_MINUS, Z_PLUS, Z_ROW0 };
+    enum Zone : uint8_t { Z_NONE, Z_TAB_STATUS, Z_TAB_SET, Z_TAB_GRAPH, Z_GRAPH, Z_PILL, Z_RUN, Z_REC, Z_MINUS, Z_PLUS, Z_ROW0 };
     struct Rect { int16_t x, y, w, h; uint8_t id; };
     static const uint8_t SET_ROWS = 7;
 
@@ -131,6 +133,10 @@ private:
                         uint32_t now);
     void _drawStepButton(bool plus, const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h);
     void _drawBanner(const StatusSnapshot& s, bool faulted, uint32_t now);
+    void _drawGraph(const StatusSnapshot& s, bool portrait);
+    void _drawChart(int16_t x, int16_t y, int16_t w, int16_t h, const float* a, uint16_t colA,
+                    const float* b, uint16_t colB, float minFs, bool showRun);
+    void _pushSample(const StatusSnapshot& s);
 
     StatusSnapshot _shared = {};
     portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
@@ -145,7 +151,14 @@ private:
     bool _saveRotation = false;   // NVS write waits until the bridge is off
 
     // UI state (display task only)
-    uint8_t  _page = 0;           // 0 = STATUS, 1 = SET
+    uint8_t  _page = 0;           // 0 = STATUS, 1 = SET, 2 = GRAPH
+    uint8_t  _span = 2;           // GRAPH time span: 10 / 30 / 60 s
+
+    // trend history (display task only), ring buffer, newest at _gHead - 1
+    float    _gVin[GRAPH_LEN], _gIrms[GRAPH_LEN], _gIpk[GRAPH_LEN];
+    uint8_t  _gOn[GRAPH_LEN];
+    uint16_t _gHead = 0, _gCount = 0;
+    uint32_t _lastSeq = 0;
     uint8_t  _selRow = 1;         // SET page: selected row (FREQ)
     uint32_t _armMs = 0;          // START armed at this time
     float    _editVal = 0.0f;     // value being stepped with -/+

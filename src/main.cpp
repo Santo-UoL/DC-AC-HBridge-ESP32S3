@@ -11,7 +11,7 @@
 #include "StatusDisplay.h"
 #include "SdLogger.h"
 
-#define FW_VERSION "0.5.1"
+#define FW_VERSION "0.6.0"
 
 #define DEFAULT_ILIM_A      3.0f    // software trip, |I| (INA240 range is about +-4 A)
 #define DEFAULT_VIN_MAX_V   16.0f   // ADC tops out near 17 V
@@ -40,6 +40,7 @@ static char lastMsg[32] = "";       // last error, shown on the LCD for a while
 static uint32_t lastMsgMs = 0;
 
 static bool settingsDirty = false;
+static uint32_t senseWindows = 0;   // count of 200 ms PowerSense windows (LCD graph samples)
 static bool cmdChanged = false;      // last command changed the output or a setting (logged as an event)
 static uint32_t settingsChangedMs = 0;
 
@@ -122,6 +123,7 @@ static void publishStatus() {
     s.ilimA = ilimA;
     s.vmaxV = vinMaxV;
     s.fault = faultName(fault);
+    s.seq = senseWindows;
     s.recording = rec.isRecording();
     s.recBusy = rec.isBusy();
     s.recSec = s.recording ? (millis() - rec.startMs()) / 1000 : 0;
@@ -435,6 +437,7 @@ void loop() {
     pollTouchCommands();
     const bool window = sense.update();
     if (window) {
+        senseWindows++;
         if (rec.due(millis())) logRow(nullptr);
         publishStatus();
     }

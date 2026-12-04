@@ -118,13 +118,18 @@ time_s,millis,run,mode,f_hz,duty_pct,ton_us,toff_us,m,dt_ns,vin_v,va_v,vb_v,i_av
 
 ## LCD and touch control
 
-The on-board 1.47" LCD (JD9853, 172x320) is a touch control panel with two tabs at the top and the
-output state on the right (**OUTPUT ON** green, **OFF** grey, **FAULT** red; tap it while running to stop).
+The on-board 1.47" LCD (JD9853, 172x320) is a touch control panel with three tabs at the top and the
+output state on the right (**OUTPUT ON** green, **OFF** grey, **FAULT** red; tap it while running to stop;
+in portrait it is a coloured lamp).
 
 - **STATUS**: mode and output frequency, a live picture of the waveform (Ton/Toff to scale for SQ,
   the sine for SPWM) with Ton, Toff and duty below it, VIN and I RMS, VA/VB/I peak, DT, ILIM, VMAX,
   the **REC** button (SD card recording), and the big button: **START** (tap twice within 3 s: the first tap arms it, START?), **STOP**
   (one tap), or **CLEAR** when a fault is active.
+- **GRAPH**: trend charts of VIN (top) and current (bottom: I RMS bright, I peak dim), one point per
+  200 ms window, newest on the right. Each chart autoscales from 0 (1-2-5 full scale, label on the left);
+  a green strip under the current chart marks when the output was on. Tap a chart to switch the span
+  between 10, 30 and 60 s. The history (60 s) is kept while you are on other pages.
 - **SET**: the settings list (SQ: mode, frequency, T on, T off, duty, dead time, I limit; SPWM: mode,
   frequency, modulation index, carrier, ramp, dead time, I limit). Tap a row, then **-** / **+**.
   Each tap is about 1 % (fixed steps for duty, DT, ILIM, M, FC, RAMP); hold to repeat, and after 2 s

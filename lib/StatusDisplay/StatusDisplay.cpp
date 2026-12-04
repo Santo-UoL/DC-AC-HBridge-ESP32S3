@@ -81,6 +81,10 @@ static const uint16_t C_OFF    = RGB565(70, 76, 88);
 static const uint16_t C_FAULT  = RGB565(190, 28, 28);
 static const uint16_t C_POS    = RGB565(255, 192, 56);   // +V, volts
 static const uint16_t C_NEG    = RGB565(64, 192, 255);   // -V, amps
+static const uint16_t C_NEG2   = RGB565(30, 92, 128);    // I peak trace
+static const uint16_t C_GRID   = RGB565(38, 43, 52);
+
+static const uint8_t kSpanSec[3] = {10, 30, 60};
 
 static const GFXfont* F_SMALL = &FreeSans9pt7b;
 static const GFXfont* F_BOLD  = &FreeSansBold9pt7b;
@@ -322,6 +326,12 @@ void StatusDisplay::_taskEntry(void* arg) {
         s = self->_shared;
         portEXIT_CRITICAL(&self->_mux);
 
+        if (s.seq != self->_lastSeq) {
+            self->_lastSeq = s.seq;
+            self->_pushSample(s);
+            if (self->_page == 2) dirty = true;
+        }
+
         if (self->_pollTouch(now, s)) dirty = true;
 
         if (dirty || now - lastDrawMs >= LCD_REFRESH_MS) {
@@ -480,6 +490,8 @@ void StatusDisplay::_onTap(uint8_t zone, const StatusSnapshot& s, uint32_t now) 
     switch (zone) {
         case Z_TAB_STATUS: _page = 0; break;
         case Z_TAB_SET:    _page = 1; break;
+        case Z_TAB_GRAPH:  _page = 2; break;
+        case Z_GRAPH:      _span = (_span + 1) % 3; break;
         case Z_PILL:       if (s.running) _post("OFF"); break;   // stop from any page
         case Z_RUN:
             if (faulted) {
@@ -597,8 +609,9 @@ void StatusDisplay::_draw(const StatusSnapshot& s, uint32_t now) {
     _nZones = 0;
     s_canvas->fillScreen(C_BG);
     _drawHeader(s, faulted, portrait);
-    if (_page == 0) _drawStatus(s, faulted, portrait, now);
-    else            _drawSettings(s, portrait);
+    if (_page == 0)      _drawStatus(s, faulted, portrait, now);
+    else if (_page == 1) _drawSettings(s, portrait);
+    else                 _drawGraph(s, portrait);
     _drawBanner(s, faulted, now);
     s_canvas->flush();
 }
@@ -609,26 +622,37 @@ void StatusDisplay::_drawHeader(const StatusSnapshot& s, bool faulted, bool port
     const int16_t W = g->width();
     g->fillRect(0, 0, W, 26, C_PANEL);
 
-    const int16_t t1 = portrait ? 68 : 82;
-    const int16_t t2 = portrait ? 44 : 60;
-    text(F_BOLD, _page == 0 ? C_TEXT : C_DIM, t1 / 2, 18, "STATUS", A_CENTER);
-    text(F_BOLD, _page == 1 ? C_TEXT : C_DIM, t1 + t2 / 2, 18, "SET", A_CENTER);
-    if (_page == 0) g->fillRect(8, 23, t1 - 16, 3, C_ACCENT);
-    else            g->fillRect(t1 + 6, 23, t2 - 12, 3, C_ACCENT);
-    _addZone(0, 0, t1, 28, Z_TAB_STATUS);
-    _addZone(t1, 0, t2, 28, Z_TAB_SET);
+    static const char* const kTabs[2][3] = {{"STATUS", "SET", "GRAPH"}, {"STAT", "SET", "GRAPH"}};
+    static const int16_t kTabW[2][3] = {{80, 54, 72}, {46, 38, 62}};
+    const uint8_t o = portrait ? 1 : 0;
+    int16_t x = 0;
+    for (uint8_t i = 0; i < 3; i++) {
+        const int16_t w = kTabW[o][i];
+        text(F_BOLD, _page == i ? C_TEXT : C_DIM, x + w / 2, 18, kTabs[o][i], A_CENTER);
+        if (_page == i) g->fillRect(x + 6, 23, w - 12, 3, C_ACCENT);
+        _addZone(x, 0, w, 28, Z_TAB_STATUS + i);
+        x += w;
+    }
 
-    const int16_t pw = portrait ? 50 : 92;
-    const int16_t px = W - pw - 4;
     const uint16_t col = faulted ? C_FAULT : (s.running ? C_RUN : C_OFF);
-    g->fillRoundRect(px, 3, pw, 20, 10, col);
-    if (_isPressed(Z_PILL)) g->drawRoundRect(px, 3, pw, 20, 10, C_TEXT);
-    const char* label = faulted ? "FAULT" : (s.running ? (portrait ? "ON" : "OUTPUT ON") : "OFF");
-    text(F_BOLD, C_TEXT, px + pw / 2, 18, label, A_CENTER);
-    if (s.running) _addZone(px - 8, 0, pw + 12, 28, Z_PILL);
-
-    // recording: blinking red dot next to the state, on every page
-    if (s.recording && (millis() / 500) % 2 == 0) g->fillCircle(px - 8, 13, 4, C_STOP);
+    const bool blink = s.recording && (millis() / 500) % 2 == 0;
+    if (!portrait) {
+        const int16_t pw = 92;
+        const int16_t px = W - pw - 4;
+        g->fillRoundRect(px, 3, pw, 20, 10, col);
+        if (_isPressed(Z_PILL)) g->drawRoundRect(px, 3, pw, 20, 10, C_TEXT);
+        text(F_BOLD, C_TEXT, px + pw / 2, 18, faulted ? "FAULT" : (s.running ? "OUTPUT ON" : "OFF"), A_CENTER);
+        if (s.running) _addZone(px - 8, 0, pw + 12, 28, Z_PILL);
+        // recording: blinking red dot next to the state, on every page
+        if (blink) g->fillCircle(px - 8, 13, 4, C_STOP);
+    } else {
+        // no room for a label: a coloured lamp, white centre while recording
+        const int16_t cx = W - 14;
+        g->fillCircle(cx, 13, 9, col);
+        if (_isPressed(Z_PILL)) g->drawCircle(cx, 13, 10, C_TEXT);
+        if (blink) g->fillCircle(cx, 13, 4, C_TEXT);
+        if (s.running) _addZone(cx - 14, 0, 28, 28, Z_PILL);
+    }
 }
 
 void StatusDisplay::_drawWave(const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h) {
@@ -859,4 +883,121 @@ void StatusDisplay::_drawBanner(const StatusSnapshot& s, bool faulted, uint32_t 
     if (!msg) return;
     s_canvas->fillRect(0, 27, s_canvas->width(), 24, C_FAULT);
     text(F_BOLD, C_TEXT, s_canvas->width() / 2, 44, msg, A_CENTER);
+}
+
+// ---------------------------------------------------------------- graph
+
+void StatusDisplay::_pushSample(const StatusSnapshot& s) {
+    _gVin[_gHead] = s.vin;
+    _gIrms[_gHead] = s.iRms;
+    _gIpk[_gHead] = s.iPk;
+    _gOn[_gHead] = s.running ? 1 : 0;
+    _gHead = (_gHead + 1) % GRAPH_LEN;
+    if (_gCount < GRAPH_LEN) _gCount++;
+}
+
+// 1, 2 or 5 x 10^n, at least 10 % above v
+static float niceScale(float v, float minFs) {
+    v = fmaxf(v, minFs) * 1.1f;
+    const float e = powf(10.0f, floorf(log10f(v)));
+    const float m = v / e;
+    return (m <= 1.0f ? 1.0f : m <= 2.0f ? 2.0f : m <= 5.0f ? 5.0f : 10.0f) * e;
+}
+
+static void fmtScale(char* o, size_t n, float v) {
+    if (v >= 10.0f)     snprintf(o, n, "%.0f", v);
+    else if (v >= 1.0f) snprintf(o, n, "%.1f", v);
+    else                snprintf(o, n, "%.2f", v);
+}
+
+// Trend of a (and b, drawn first and dimmer) over the selected span, newest
+// at the right edge. Autoscaled from 0, 1-2-5 full scale, grid at 50 %.
+void StatusDisplay::_drawChart(int16_t x, int16_t y, int16_t w, int16_t h, const float* a, uint16_t colA,
+                               const float* b, uint16_t colB, float minFs, bool showRun) {
+    Arduino_Canvas* g = s_canvas;
+    const int spanN = kSpanSec[_span] * 5;
+    const int n = _gCount < spanN ? _gCount : spanN;
+    const int first = (_gHead - n + GRAPH_LEN) % GRAPH_LEN;
+
+    float vmax = 0.0f;
+    for (int k = 0; k < n; k++) {
+        const int i = (first + k) % GRAPH_LEN;
+        vmax = fmaxf(vmax, a[i]);
+        if (b) vmax = fmaxf(vmax, b[i]);
+    }
+    const float fs = niceScale(vmax, minFs);
+
+    // frame, grid and scale labels (built-in 6x8 font in the left margin)
+    g->fillRect(x, y, w, h, C_BG);
+    g->drawFastHLine(x, y, w, C_GRID);
+    for (int16_t xx = x; xx < x + w; xx += 4) g->drawPixel(xx, y + h / 2, C_LINE);
+    g->drawFastHLine(x, y + h - 1, w, C_LINE);
+    for (int q = 1; q < 6; q++) g->drawFastVLine(x + w * q / 6, y, h, C_GRID);
+    char buf[12];
+    g->setFont((const GFXfont*)nullptr);
+    g->setTextSize(1);
+    g->setTextColor(C_DIM);
+    fmtScale(buf, sizeof(buf), fs);
+    g->setCursor(x - 3 - 6 * (int16_t)strlen(buf), y);
+    g->print(buf);
+    fmtScale(buf, sizeof(buf), fs / 2);
+    g->setCursor(x - 3 - 6 * (int16_t)strlen(buf), y + h / 2 - 4);
+    g->print(buf);
+    g->setCursor(x - 9, y + h - 8);
+    g->print("0");
+    if (n < 2) return;
+
+    auto px = [&](int k) -> int16_t { return x + w - 1 - (int16_t)((long)(n - 1 - k) * (w - 1) / (spanN - 1)); };
+    auto py = [&](float v) -> int16_t {
+        int16_t yy = y + h - 1 - (int16_t)lroundf(v / fs * (h - 1));
+        return yy < y ? y : (yy > y + h - 1 ? y + h - 1 : yy);
+    };
+
+    if (showRun) {   // green strip where the output was on
+        for (int k = 0; k < n; k++) {
+            if (!_gOn[(first + k) % GRAPH_LEN]) continue;
+            const int16_t x0 = px(k);
+            const int16_t x1 = k + 1 < n ? px(k + 1) : x0 + 1;
+            g->fillRect(x0, y + h - 3, x1 - x0 > 0 ? x1 - x0 : 1, 3, C_RUN);
+        }
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        const float* v = pass == 0 ? b : a;
+        if (!v) continue;
+        const uint16_t c = pass == 0 ? colB : colA;
+        int16_t lx = px(0), ly = py(v[first]);
+        for (int k = 1; k < n; k++) {
+            const int16_t nx = px(k), ny = py(v[(first + k) % GRAPH_LEN]);
+            g->drawLine(lx, ly, nx, ny, c);
+            if (pass == 1) g->drawLine(lx, ly - 1, nx, ny - 1, c);   // 2 px for the main trace
+            lx = nx; ly = ny;
+        }
+    }
+}
+
+void StatusDisplay::_drawGraph(const StatusSnapshot& s, bool portrait) {
+    char buf[24];
+    const int16_t W = s_canvas->width();
+    const int16_t L = 30;                      // left margin for the scale
+    const int16_t cw = W - L - 4;
+    const int16_t ch = portrait ? 110 : 48;
+    const int16_t y1 = portrait ? 34 : 32;     // first title baseline
+    const int16_t y2 = portrait ? 184 : 104;   // second title baseline
+
+    // voltage
+    snprintf(buf, sizeof(buf), "VIN %.2f V", s.vin);
+    text(F_BOLD, C_POS, 4, y1 + 12, buf);
+    snprintf(buf, sizeof(buf), "%u s", kSpanSec[_span]);
+    text(F_SMALL, C_DIM, W - 4, y1 + 12, buf, A_RIGHT);
+    _drawChart(L, y1 + 18, cw, ch, _gVin, C_POS, nullptr, 0, 1.0f, false);
+
+    // current
+    snprintf(buf, sizeof(buf), "I %.3f A", s.iRms);
+    text(F_BOLD, C_NEG, 4, y2 + 12, buf);
+    snprintf(buf, sizeof(buf), "pk %.2f", s.iPk);
+    text(F_SMALL, RGB565(110, 160, 200), W - 4, y2 + 12, buf, A_RIGHT);
+    _drawChart(L, y2 + 18, cw, ch, _gIrms, C_NEG, _gIpk, C_NEG2, 0.1f, true);
+
+    // tap a chart to change the time span
+    _addZone(0, y1, W, (y2 + 18 + ch) - y1, Z_GRAPH);
 }
