@@ -1,0 +1,91 @@
+# DC-AC H-Bridge GUI (Windows, BLE or USB serial)
+
+WinForms desktop app that drives the DC-AC H-bridge firmware over BLE (Nordic UART Service,
+device name `DCAC-HBridge`) or over the board's USB serial console (115200). Both links carry the
+same text, so everything works the same on either. Every button sends the same text command as the serial console;
+the 100 ms telemetry line drives the readouts, the setting fields and the trend charts.
+BLE handling follows the smart-dressing GUI (`BleClient.cs`): Just Works bonding before GATT
+discovery, all-services enumeration with retries.
+
+## Build / run
+
+Needs the .NET 10 SDK (Windows TFM `net10.0-windows10.0.19041.0`) and the `System.IO.Ports` NuGet
+package for the serial link (restored by the build).
+
+```powershell
+dotnet build GUI\DcAcGui\DcAcGui.csproj -c Release
+GUI\DcAcGui\bin\Release\net10.0-windows10.0.19041.0\DcAcGui.exe
+```
+
+`DcAcGui.exe --connect` connects at start over the link used last (handy for a shortcut);
+`--ble` / `--serial` pick the link and `--port COM9` the serial port, e.g.
+`DcAcGui.exe --serial --port COM9 --connect`. The window always opens maximized.
+
+## What it does
+
+- **Ribbon** (top): tabs **Home** and **SD Card**, the link state at the right end.
+- **Home > Connection**: link choice **BLE** / **USB serial** (only while disconnected, remembered), then:
+  - BLE: Scan (5 s, lists every `DCAC*` board with address and RSSI), Connect / Disconnect.
+    "auto" connects to the first board found; it also uses a bonded board that Windows still holds
+    connected (it does not advertise then) and retries GATT for a few seconds.
+  - USB serial: the COM ports with their Windows names, ESP32-S3 ports (Espressif VID 303A) first;
+    Refresh lists them again; "auto" opens the first ESP32-S3 port. DTR/RTS stay low, so opening
+    the port does not reset the board. The port is exclusive: close any serial monitor first, and
+    disconnect here before uploading firmware. The firmware does not echo serial commands, so the
+    GUI writes its own `> F 1000 (usb)` echo (console and CSV event).
+- **Output card**: OFF / OUTPUT ON / FAULT / NO DATA (no telemetry for 2 s), then six tiles: VIN, I RMS,
+  I peak, frequency, duty (SQ) or M (SPWM), mode. The other values are in the setting fields, the console
+  (`STAT`) and the CSV log.
+- **Control**: START (asks for confirmation, sends `ON`), STOP (`OFF`, also the **Esc** key anywhere
+  in the window), CLEAR (`CLR`, only enabled on a fault).
+- **Home > Record**: SD REC toggle (`REC ON` / `REC OFF`, red "Stop SD REC" while recording) and
+  PC CSV log. **Home > Charts**: time span and Clear charts.
+- **Settings**: MODE; SQ rows F / T on / T off / Duty; SPWM rows F / M / FC / RAMP; DT, ILIM, VMAX
+  (`TEL` and the rest go through the console).
+  Set or Enter sends one value. Fields follow the telemetry until you edit them (yellow = edited,
+  not sent). ILIM and VMAX are not in the telemetry, so those fields show the last value sent from
+  this PC (kept in `%LOCALAPPDATA%\DcAcGui\gui-settings.json`).
+- **Charts**: VIN and I RMS / I peak, autoscaled from 0, span 10 s - 10 min, green strip
+  while the output is on. When the link drops (or Disconnect) they stop scrolling, end at the last
+  data ("stopped hh:mm:ss") and show "Disconnected - paused"; they run again on connect.
+- **SD Card tab**: Refresh lists the card's files (`SD LS`; size, card size and free space, the file
+  being recorded). Download (`SD GET`, progress bar, resumes by itself after a lost line or a board timeout, Cancel sends
+  `SD STOP`) saves to `Documents\DcAcGui\SD` (Choose folder to change it) and plots the file;
+  double-click a file to plot it (downloads it first if this PC has no copy of that size).
+  Delete (`SD DEL`) asks first and refuses the file being recorded. Open CSV plots any SD or PC CSV log.
+  The graphs: VIN and I RMS / I peak against time in the file, mouse wheel zooms, drag pans,
+  double-click or Whole file shows all; the two graphs move together and show the values under the
+  mouse; green strip = output on, amber dashes = events, listed below (click one to zoom to it).
+- **Console**: all board output (telemetry hidden unless "Show telemetry"), a command box with
+  history, quick STAT / VER / HELP.
+- **PC CSV log**: same columns as the SD card log plus `pc_time`, `fc_hz`, `m_target`, `sd_rec`;
+  command echoes (`> ...`, from BLE, touch or serial), `ERR`, `FAULT:` and `OK ON` go in the `event`
+  column.
+- Closing or disconnecting while the output is on, or while its state is unknown (no telemetry for
+  2 s, TEL OFF), asks whether to send `OFF` first, then waits up to 2 s for `OK OFF` or a `RUN:0` line
+  and asks again if the board did not confirm. START is disabled while the telemetry is stale.
+- ILIM / VMAX are remembered as "last accepted" only after the board answers `OK ILIM` / `OK VMAX`.
+- **Auto reconnect** (Home > Connection, on by default, remembered): a link that drops by itself
+  (USB cable pulled, board reset, BLE out of range) is reopened every 3 s on the same COM port or
+  BLE address until it is back; the Connect button reads "Stop retry" meanwhile. A Disconnect
+  clicked here is never retried. Firmware 0.8.0 stops the output by itself when the BLE link that
+  started it drops (fault `BLE LINK LOST`, press CLEAR after reconnecting).
+- ILIM is limited to below 3.5 A (the current sensor saturates near 3.6 A).
+- Every control has an English tooltip (disabled buttons too).
+
+## Files
+
+| File | |
+|---|---|
+| `IBoardLink.cs` | the link interface: lines in, commands out, connection events |
+| `BleClient.cs` | BLE link: scan, connect, bond, NUS subscribe, joins notifies into lines, writes commands |
+| `SerialLink.cs` | USB serial link: COM port list with names, open at 115200, line reader thread |
+| `Telemetry.cs` | parser for the `RUN:... REC:n` line (FLT may hold a space, e.g. `START FAILED`) |
+| `MainForm.cs` | the UI |
+| `TrendChart.cs` | the rolling chart control (freezes while disconnected) |
+| `RibbonBar.cs` | the ribbon: tab row, groups of large buttons with Segoe MDL2 glyphs |
+| `SdCardPage.cs` | SD Card tab: file list, download / delete, plot; `LogFile` reads a log CSV |
+| `LogChart.cs` | static chart of a log file with zoom, pan, hover and event marks |
+| `CsvLogger.cs` | PC-side CSV |
+| `GuiSettings.cs` | settings kept between runs |
+| `app.ico`, `make_icon.py` | app icon; regenerate with `python make_icon.py app.ico preview.png` (Pillow) |
