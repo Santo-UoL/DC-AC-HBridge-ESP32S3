@@ -110,10 +110,12 @@ output state on the right (**OUTPUT ON** green, **OFF** grey, **FAULT** red; tap
 The touchscreen sends the same text commands as the serial port (each is echoed as `> F 1000 (touch)`),
 so limits and errors are the same; an error shows as a red line at the top for a few seconds.
 
-**Orientation:** swipe right on the screen to turn the picture a quarter turn, swipe left to turn it back
-(landscape and portrait layouts), or send `ROT 0..3`. Kept in NVS, written only while the bridge is OFF.
+**Orientation:** swipe across the screen. Left/right gives landscape, up/down gives portrait: from the
+other orientation the picture turns a quarter turn in the swipe direction, and swiping the same way
+again flips it 180 degrees. `ROT 0..3` does the same from serial. Kept in NVS, written only while the
+bridge is OFF.
 
 Pins (on the Waveshare board, not the PCB): LCD SCK 38, MOSI 39, CS 21, DC 45, RST 40, backlight 46;
 touch AXS5106L on I2C 0x63, SDA 42, SCL 41, RST 47, INT 48.
 The screen and touch run in their own task on core 0, so they never block `loop()`.
-`VER` reports `LCD:OK ROT:n TOUCH:OK`; every swipe is logged as `SWIPE:LEFT|RIGHT ROT:n`.
+`VER` reports `LCD:OK ROT:n TOUCH:OK`; every swipe is logged as `SWIPE:LEFT|RIGHT|UP|DOWN ROT:n`.

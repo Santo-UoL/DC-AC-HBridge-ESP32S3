@@ -310,7 +310,8 @@ static void pollTouchCommands() {
     }
     const SwipeEvent sw = display.takeSwipe();
     if (sw != SwipeEvent::None) {
-        Serial.printf("SWIPE:%s ROT:%u\n", sw == SwipeEvent::Right ? "RIGHT" : "LEFT", display.getRotation());
+        static const char* const kSwipe[] = {"NONE", "LEFT", "RIGHT", "UP", "DOWN"};
+        Serial.printf("SWIPE:%s ROT:%u\n", kSwipe[(uint8_t)sw], display.getRotation());
     }
 }
 

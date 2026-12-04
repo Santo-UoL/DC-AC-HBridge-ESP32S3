@@ -63,7 +63,7 @@ struct StatusSnapshot {
     uint32_t msgMs;      // millis() when msg was set
 };
 
-enum class SwipeEvent : uint8_t { None, Left, Right };
+enum class SwipeEvent : uint8_t { None, Left, Right, Up, Down };
 
 class StatusDisplay {
 public:

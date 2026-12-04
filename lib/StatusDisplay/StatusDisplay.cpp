@@ -438,14 +438,21 @@ void StatusDisplay::_release(uint32_t now, const StatusSnapshot& s) {
     const int16_t dx = _lastX - _startX;
     const int16_t dy = _lastY - _startY;
 
-    // A long, mostly horizontal stroke turns the picture a quarter turn:
-    // right = one way, left = back.
-    if (_repeats == 0 && abs(dx) >= SWIPE_MIN_PX && abs(dx) >= 2 * abs(dy) &&
-        _seenMs - _downMs <= SWIPE_MAX_MS) {
-        const bool right = dx > 0;
-        _applyRotation(right ? (_rotation + 1) & 3 : (_rotation + 3) & 3);
+    // A long straight stroke picks the orientation: left/right = landscape,
+    // up/down = portrait. From the other orientation it turns a quarter turn
+    // in the swipe direction; within the same one it flips the picture 180.
+    const bool horiz = abs(dx) >= SWIPE_MIN_PX && abs(dx) >= 2 * abs(dy);
+    const bool vert  = abs(dy) >= SWIPE_MIN_PX && abs(dy) >= 2 * abs(dx);
+    if (_repeats == 0 && (horiz || vert) && _seenMs - _downMs <= SWIPE_MAX_MS) {
+        const bool landscapeNow = (_rotation & 1) != 0;
+        const bool positive = horiz ? dx > 0 : dy > 0;   // right or down
+        uint8_t r;
+        if (horiz == landscapeNow) r = _rotation ^ 2;
+        else                       r = positive ? (_rotation + 1) & 3 : (_rotation + 3) & 3;
+        _applyRotation(r);
         _saveRotation = true;
-        _swipe = right ? SwipeEvent::Right : SwipeEvent::Left;
+        _swipe = horiz ? (positive ? SwipeEvent::Right : SwipeEvent::Left)
+                       : (positive ? SwipeEvent::Down : SwipeEvent::Up);
         _pressZone = Z_NONE;
         return;
     }
