@@ -99,6 +99,7 @@ bool HBridge::_build() {
         tc.resolution_hz = res;
         tc.count_mode = spwm ? MCPWM_TIMER_COUNT_MODE_UP_DOWN : MCPWM_TIMER_COUNT_MODE_UP;
         tc.period_ticks = period;
+        tc.flags.update_period_on_empty = !spwm;   // live F changes in SQ mode
         mcpwm_timer_handle_t t = nullptr;
         if (mcpwm_new_timer(&tc, &t) == ESP_OK) {
             _timer = t;
@@ -127,7 +128,8 @@ bool HBridge::_build() {
         mcpwm_comparator_config_t cc = {};
         cc.flags.update_cmp_on_tez = true;
         HB_TRY(mcpwm_new_comparator(_oper[leg], &cc, &_cmp[leg]), "comparator");
-        HB_TRY(mcpwm_comparator_set_compare_value(_cmp[leg], (uint32_t)_halfPeak), "compare");
+        const uint32_t cmp0 = spwm ? (uint32_t)_halfPeak : _sqCompare(_periodTicks);
+        HB_TRY(mcpwm_comparator_set_compare_value(_cmp[leg], cmp0), "compare");
 
         mcpwm_generator_config_t gc = {};
         gc.gen_gpio_num = _pinH[leg];
@@ -144,7 +146,8 @@ bool HBridge::_build() {
                        MCPWM_GEN_COMPARE_EVENT_ACTION(MCPWM_TIMER_DIRECTION_DOWN, _cmp[leg], MCPWM_GEN_ACTION_LOW)),
                    "action");
         } else {
-            // Leg A high in the first half period, leg B in the second
+            // Asymmetric AC square: leg A high for Ton (+VIN on the load),
+            // then leg B high for Toff (-VIN). The compare value is Ton.
             const mcpwm_generator_action_t atZero = leg == 0 ? MCPWM_GEN_ACTION_HIGH : MCPWM_GEN_ACTION_LOW;
             const mcpwm_generator_action_t atHalf = leg == 0 ? MCPWM_GEN_ACTION_LOW : MCPWM_GEN_ACTION_HIGH;
             HB_TRY(mcpwm_generator_set_action_on_timer_event(_genH[leg],
@@ -262,9 +265,63 @@ bool HBridge::setFrequency(float hz) {
         _updatePhaseStep();
         return true;
     }
-    if (hz < HB_SQ_MIN_HZ || hz > HB_SQ_MAX_HZ) return false;
+    return setSquare(hz, _sqDuty);
+}
+
+// Shortest Ton or Toff allowed: 1 us, and at least twice the dead time so
+// each half still has some real on-time after the dead time is taken out.
+float HBridge::_sqMinPulseUs(uint32_t dtNs) const {
+    const float twoDt = 2.0f * dtNs / 1000.0f;
+    return twoDt > HB_SQ_MIN_PULSE_US ? twoDt : HB_SQ_MIN_PULSE_US;
+}
+
+bool HBridge::_sqValid(float hz, float duty, uint32_t dtNs) const {
+    if (!(hz >= HB_SQ_MIN_HZ && hz <= HB_SQ_MAX_HZ)) return false;
+    if (!(duty >= HB_SQ_MIN_DUTY && duty <= HB_SQ_MAX_DUTY)) return false;
+    const float periodUs = 1e6f / hz;
+    const float minUs = _sqMinPulseUs(dtNs);
+    return periodUs * duty >= minUs && periodUs * (1.0f - duty) >= minUs;
+}
+
+uint32_t HBridge::_sqCompare(uint32_t periodTicks) const {
+    int32_t c = (int32_t)lroundf(periodTicks * _sqDuty);
+    const int32_t lo = (int32_t)_dtTicks + 1;
+    const int32_t hi = (int32_t)periodTicks - (int32_t)_dtTicks - 1;
+    if (c < lo) c = lo;
+    if (c > hi) c = hi;
+    return (uint32_t)c;
+}
+
+bool HBridge::setSquare(float hz, float duty) {
+    if (!_sqValid(hz, duty, _dtNs)) return false;
     _sqHz = hz;
+    _sqDuty = duty;
+    if (!_running || _mode != HBMode::Square) return true;
+
+    // Live update when the new period fits the running timer's resolution:
+    // period and compare are both latched at the next zero, so the output
+    // switches over cleanly at a period boundary. Otherwise restart.
+    const uint32_t period = (uint32_t)lroundf((float)_resHz / hz);
+    if (period <= 65535 && period >= 64) {
+        if (mcpwm_timer_set_period(_timer, period) == ESP_OK) {
+            _periodTicks = period;
+            const uint32_t cmp = _sqCompare(period);
+            mcpwm_comparator_set_compare_value(_cmp[0], cmp);
+            mcpwm_comparator_set_compare_value(_cmp[1], cmp);
+            return true;
+        }
+    }
     return _restartIfRunning();
+}
+
+bool HBridge::setDuty(float duty) {
+    return setSquare(_sqHz, duty);
+}
+
+bool HBridge::setSquareTiming(float tonUs, float toffUs) {
+    if (!(tonUs > 0.0f && toffUs > 0.0f)) return false;
+    const float periodUs = tonUs + toffUs;
+    return setSquare(1e6f / periodUs, tonUs / periodUs);
 }
 
 bool HBridge::setCarrier(uint32_t hz) {
@@ -276,6 +333,7 @@ bool HBridge::setCarrier(uint32_t hz) {
 
 bool HBridge::setDeadTimeNs(uint32_t ns) {
     if (ns < HB_DT_MIN_NS || ns > HB_DT_MAX_NS) return false;
+    if (!_sqValid(_sqHz, _sqDuty, ns)) return false;   // Ton/Toff must stay > 2 x DT
     _dtNs = ns;
     return _restartIfRunning();
 }

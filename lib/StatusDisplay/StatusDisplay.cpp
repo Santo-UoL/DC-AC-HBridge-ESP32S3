@@ -2,6 +2,12 @@
 #include <Arduino_GFX_Library.h>
 #include <Preferences.h>
 #include <Wire.h>
+#include <math.h>
+// Adafruit GFX fonts; they need the GFXfont type from Arduino_GFX first.
+#include "FreeSans9pt7b.h"
+#include "FreeSansBold9pt7b.h"
+#include "FreeSansBold12pt7b.h"
+#include "FreeSansBold18pt7b.h"
 
 static Arduino_DataBus* s_bus = nullptr;
 static Arduino_GFX*     s_lcd = nullptr;
@@ -59,20 +65,140 @@ static const uint8_t kJd9853Init[] = {
     END_WRITE
 };
 
-// Colours
-static const uint16_t C_BG     = RGB565(0, 0, 0);
-static const uint16_t C_TEXT   = RGB565(235, 235, 235);
-static const uint16_t C_DIM    = RGB565(130, 130, 130);
-static const uint16_t C_RUN    = RGB565(0, 150, 70);
-static const uint16_t C_OFF    = RGB565(70, 70, 80);
-static const uint16_t C_FAULT  = RGB565(200, 30, 30);
-static const uint16_t C_VOLT   = RGB565(255, 200, 60);
-static const uint16_t C_AMP    = RGB565(80, 200, 255);
+// ---------------------------------------------------------------- look
+
+static const uint16_t C_BG     = RGB565(8, 10, 14);
+static const uint16_t C_PANEL  = RGB565(26, 30, 38);
+static const uint16_t C_LINE   = RGB565(58, 64, 76);
+static const uint16_t C_TEXT   = RGB565(236, 239, 243);
+static const uint16_t C_DIM    = RGB565(138, 146, 158);
+static const uint16_t C_ACCENT = RGB565(48, 132, 255);
+static const uint16_t C_SEL    = RGB565(24, 58, 112);
+static const uint16_t C_RUN    = RGB565(22, 150, 70);
+static const uint16_t C_STOP   = RGB565(210, 40, 40);
+static const uint16_t C_ARM    = RGB565(226, 140, 16);
+static const uint16_t C_OFF    = RGB565(70, 76, 88);
+static const uint16_t C_FAULT  = RGB565(190, 28, 28);
+static const uint16_t C_POS    = RGB565(255, 192, 56);   // +V, volts
+static const uint16_t C_NEG    = RGB565(64, 192, 255);   // -V, amps
+
+static const GFXfont* F_SMALL = &FreeSans9pt7b;
+static const GFXfont* F_BOLD  = &FreeSansBold9pt7b;
+static const GFXfont* F_MID   = &FreeSansBold12pt7b;
+static const GFXfont* F_BIG   = &FreeSansBold18pt7b;
 
 static const char* kPrefsNs  = "ui";
 static const char* kPrefsRot = "rot";
 
+enum Align : uint8_t { A_LEFT, A_CENTER, A_RIGHT };
+
+// y is the text baseline (GFX fonts)
+static void text(const GFXfont* f, uint16_t col, int16_t x, int16_t y, const char* s, Align a = A_LEFT) {
+    Arduino_Canvas* g = s_canvas;
+    g->setFont(f);
+    g->setTextSize(1);
+    g->setTextColor(col);
+    if (a != A_LEFT) {
+        int16_t x1, y1;
+        uint16_t w, h;
+        g->getTextBounds(s, 0, y, &x1, &y1, &w, &h);
+        x -= (a == A_CENTER) ? (int16_t)(x1 + w / 2) : (int16_t)(x1 + w);
+    }
+    g->setCursor(x, y);
+    g->print(s);
+}
+
+static int16_t textWidth(const GFXfont* f, const char* s) {
+    int16_t x1, y1;
+    uint16_t w, h;
+    s_canvas->setFont(f);
+    s_canvas->setTextSize(1);
+    s_canvas->getTextBounds(s, 0, 50, &x1, &y1, &w, &h);
+    return (int16_t)(x1 + w);
+}
+
+static void fmtFreq(char* o, size_t n, float hz) {
+    if (hz >= 100000.0f)     snprintf(o, n, "%.0f kHz", hz / 1000.0f);
+    else if (hz >= 10000.0f) snprintf(o, n, "%.2f kHz", hz / 1000.0f);
+    else if (hz >= 1000.0f)  snprintf(o, n, "%.3f kHz", hz / 1000.0f);
+    else if (hz >= 100.0f)   snprintf(o, n, "%.1f Hz", hz);
+    else                     snprintf(o, n, "%.2f Hz", hz);
+}
+
+static void fmtTime(char* o, size_t n, float us) {
+    if (us >= 10000.0f)     snprintf(o, n, "%.2f ms", us / 1000.0f);
+    else if (us >= 1000.0f) snprintf(o, n, "%.3f ms", us / 1000.0f);
+    else if (us >= 100.0f)  snprintf(o, n, "%.1f us", us);
+    else                    snprintf(o, n, "%.2f us", us);
+}
+
+static const char* paramName(StatusDisplay::Param p) {
+    switch (p) {
+        case StatusDisplay::P_MODE: return "Mode";
+        case StatusDisplay::P_FREQ: return "Frequency";
+        case StatusDisplay::P_TON:  return "T on (+V)";
+        case StatusDisplay::P_TOFF: return "T off (-V)";
+        case StatusDisplay::P_DUTY: return "Duty (+V)";
+        case StatusDisplay::P_M:    return "Mod. index";
+        case StatusDisplay::P_FC:   return "Carrier";
+        case StatusDisplay::P_RAMP: return "Ramp";
+        case StatusDisplay::P_DT:   return "Dead time";
+        case StatusDisplay::P_ILIM: return "I limit";
+    }
+    return "";
+}
+
+static float paramValue(const StatusSnapshot& s, StatusDisplay::Param p) {
+    switch (p) {
+        case StatusDisplay::P_FREQ: return s.spwm ? s.spwmHz : s.sqHz;
+        case StatusDisplay::P_TON:  return s.tonUs;
+        case StatusDisplay::P_TOFF: return s.toffUs;
+        case StatusDisplay::P_DUTY: return s.duty * 100.0f;
+        case StatusDisplay::P_M:    return s.modTarget;
+        case StatusDisplay::P_FC:   return (float)s.carrierHz;
+        case StatusDisplay::P_RAMP: return s.rampPerS;
+        case StatusDisplay::P_DT:   return (float)s.deadTimeNs;
+        case StatusDisplay::P_ILIM: return s.ilimA;
+        default: return 0.0f;
+    }
+}
+
+static void fmtParam(char* o, size_t n, const StatusSnapshot& s, StatusDisplay::Param p) {
+    const float v = paramValue(s, p);
+    switch (p) {
+        case StatusDisplay::P_MODE: snprintf(o, n, "%s", s.spwm ? "Sine PWM" : "AC square"); break;
+        case StatusDisplay::P_FREQ: fmtFreq(o, n, v); break;
+        case StatusDisplay::P_TON:
+        case StatusDisplay::P_TOFF: fmtTime(o, n, v); break;
+        case StatusDisplay::P_DUTY: snprintf(o, n, "%.1f %%", v); break;
+        case StatusDisplay::P_M:    snprintf(o, n, "%.2f", v); break;
+        case StatusDisplay::P_FC:   snprintf(o, n, "%.1f kHz", v / 1000.0f); break;
+        case StatusDisplay::P_RAMP: snprintf(o, n, "%.2f /s", v); break;
+        case StatusDisplay::P_DT:   snprintf(o, n, "%lu ns", (unsigned long)s.deadTimeNs); break;
+        case StatusDisplay::P_ILIM: snprintf(o, n, "%.1f A", v); break;
+    }
+}
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// About 1 % of the value per step, rounded to the step (x10 when fast).
+static float decadeStep(float v, int dir, bool fast) {
+    const float base = (dir < 0) ? v * 0.9999f : v;
+    float st = powf(10.0f, floorf(log10f(base > 1e-6f ? base : 1e-6f)) - 2.0f);
+    if (fast) st *= 10.0f;
+    const float r = v + dir * st;
+    return roundf(r / st) * st;
+}
+
+static float linStep(float v, int dir, float st) {
+    return roundf((v + dir * st) / st) * st;
+}
+
+// ---------------------------------------------------------------- setup
+
 bool StatusDisplay::begin() {
+    _cmdQ = xQueueCreate(UI_CMD_QUEUE, UI_CMD_LEN);
+
     pinMode(LCD_PIN_BL, OUTPUT);
     digitalWrite(LCD_PIN_BL, LOW);
 
@@ -96,6 +222,7 @@ bool StatusDisplay::begin() {
     // and flush() always writes the panel the same way. No flicker.
     s_canvas = new Arduino_Canvas(LCD_PANEL_W, LCD_PANEL_H, s_lcd);
     if (!s_canvas->begin(GFX_SKIP_OUTPUT_BEGIN)) return false;
+    s_canvas->setTextWrap(false);
 
     Preferences prefs;
     uint8_t rot = LCD_DEFAULT_ROTATION;
@@ -105,7 +232,7 @@ bool StatusDisplay::begin() {
     }
     _applyRotation(rot);
 
-    // Touch: reset, then poll on the INT flag from the display task
+    // Touch: reset, then read it from the display task
     pinMode(TP_PIN_RST, OUTPUT);
     digitalWrite(TP_PIN_RST, LOW);
     delay(20);
@@ -122,7 +249,7 @@ bool StatusDisplay::begin() {
     digitalWrite(LCD_PIN_BL, HIGH);
     _ready = true;
 
-    return xTaskCreatePinnedToCore(_taskEntry, "lcd", 4096, this, 1, nullptr, LCD_TASK_CORE) == pdPASS;
+    return xTaskCreatePinnedToCore(_taskEntry, "lcd", 6144, this, 1, nullptr, LCD_TASK_CORE) == pdPASS;
 }
 
 void IRAM_ATTR StatusDisplay::_onTouchInt() {
@@ -137,6 +264,25 @@ void StatusDisplay::publish(const StatusSnapshot& s) {
     portENTER_CRITICAL(&_mux);
     _shared = s;
     portEXIT_CRITICAL(&_mux);
+}
+
+bool StatusDisplay::popCommand(char* out, size_t n) {
+    if (!_cmdQ || n < UI_CMD_LEN) return false;
+    return xQueueReceive(_cmdQ, out, 0) == pdTRUE;
+}
+
+void StatusDisplay::_post(const char* cmd) {
+    if (!_cmdQ) return;
+    char buf[UI_CMD_LEN];
+    strncpy(buf, cmd, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    xQueueSend(_cmdQ, buf, 0);
+}
+
+void StatusDisplay::_note(const char* msg) {
+    strncpy(_localMsg, msg, sizeof(_localMsg) - 1);
+    _localMsg[sizeof(_localMsg) - 1] = '\0';
+    _localMsgMs = millis();
 }
 
 void StatusDisplay::setRotation(uint8_t r) {
@@ -171,17 +317,15 @@ void StatusDisplay::_taskEntry(void* arg) {
             dirty = true;
         }
 
-        const uint8_t before = self->_rotation;
-        self->_pollTouch(now);
-        if (self->_rotation != before) dirty = true;
-
         StatusSnapshot s;
         portENTER_CRITICAL(&self->_mux);
         s = self->_shared;
         portEXIT_CRITICAL(&self->_mux);
 
+        if (self->_pollTouch(now, s)) dirty = true;
+
         if (dirty || now - lastDrawMs >= LCD_REFRESH_MS) {
-            self->_draw(s);
+            self->_draw(s, now);
             lastDrawMs = now;
             dirty = false;
         }
@@ -200,6 +344,8 @@ void StatusDisplay::_taskEntry(void* arg) {
         vTaskDelayUntil(&last, pdMS_TO_TICKS(LCD_TICK_MS));
     }
 }
+
+// ---------------------------------------------------------------- touch
 
 // Reads the first touch point, in panel coordinates (native portrait,
 // same frame as the canvas at rotation 0).
@@ -220,199 +366,452 @@ bool StatusDisplay::_readTouch(int16_t& px, int16_t& py, uint8_t& count) {
     return true;
 }
 
-void StatusDisplay::_pollTouch(uint32_t now) {
-    if (!_touchOk) return;
+// Panel point -> what the viewer sees with the current rotation (same
+// mapping as Arduino_Canvas).
+void StatusDisplay::_toScreen(int16_t px, int16_t py, int16_t& x, int16_t& y) const {
+    switch (_rotation) {
+        case 1:  x = py;                       y = (LCD_PANEL_W - 1) - px; break;
+        case 2:  x = (LCD_PANEL_W - 1) - px;   y = (LCD_PANEL_H - 1) - py; break;
+        case 3:  x = (LCD_PANEL_H - 1) - py;   y = px;                     break;
+        default: x = px;                       y = py;                     break;
+    }
+}
 
-    if (s_tpInt) {
+// Returns true when the screen should be redrawn now.
+bool StatusDisplay::_pollTouch(uint32_t now, const StatusSnapshot& s) {
+    if (!_touchOk) return false;
+    bool dirty = false;
+
+    // While a finger is down the chip is read every tick, so a held button
+    // keeps repeating and the lift is seen as soon as the count drops to 0.
+    if (s_tpInt || _down) {
         s_tpInt = false;
-        int16_t x = 0, y = 0;
+        int16_t px = 0, py = 0;
         uint8_t n = 0;
-        if (_readTouch(x, y, n)) {
+        if (_readTouch(px, py, n)) {
             if (n > 0) {
+                int16_t x, y;
+                _toScreen(px, py, x, y);
                 if (!_down) {
                     _down = true;
+                    _moved = false;
+                    _repeats = 0;
                     _startX = x; _startY = y;
                     _downMs = now;
+                    _pressZone = _hit(x, y);
+                    if (_pressZone == Z_MINUS || _pressZone == Z_PLUS) {
+                        _editVal = paramValue(s, _rowParam(s.spwm, _selRow));
+                    }
+                    dirty = true;
                 }
                 _lastX = x; _lastY = y;
                 _seenMs = now;
+                if (!_moved && (abs(x - _startX) > TAP_SLOP_PX || abs(y - _startY) > TAP_SLOP_PX)) {
+                    _moved = true;
+                    dirty = true;
+                }
             } else if (_down) {
-                _down = false;
-                if (_seenMs - _downMs <= SWIPE_MAX_MS) _onSwipe(_lastX - _startX, _lastY - _startY);
+                _release(now, s);
+                dirty = true;
             }
         }
     }
 
-    if (_down && now - _seenMs > TOUCH_RELEASE_MS) {
-        _down = false;
-        if (_seenMs - _downMs <= SWIPE_MAX_MS) _onSwipe(_lastX - _startX, _lastY - _startY);
+    if (_down && (now - _seenMs > TOUCH_RELEASE_MS || now - _downMs > TOUCH_MAX_HOLD_MS)) {
+        _release(now, s);
+        dirty = true;
+    }
+
+    // -/+ held: repeat, faster after a while
+    if (_down && !_moved && (_pressZone == Z_MINUS || _pressZone == Z_PLUS) &&
+        now - _downMs >= HOLD_DELAY_MS && now - _lastRepeatMs >= HOLD_REPEAT_MS) {
+        _step(s, _pressZone == Z_PLUS ? +1 : -1, now - _downMs >= HOLD_FAST_MS);
+        _repeats++;
+        _lastRepeatMs = now;
+        dirty = true;
+    }
+    return dirty;
+}
+
+void StatusDisplay::_release(uint32_t now, const StatusSnapshot& s) {
+    _down = false;
+    const int16_t dx = _lastX - _startX;
+    const int16_t dy = _lastY - _startY;
+
+    // A long, mostly horizontal stroke turns the picture a quarter turn:
+    // right = one way, left = back.
+    if (_repeats == 0 && abs(dx) >= SWIPE_MIN_PX && abs(dx) >= 2 * abs(dy) &&
+        _seenMs - _downMs <= SWIPE_MAX_MS) {
+        const bool right = dx > 0;
+        _applyRotation(right ? (_rotation + 1) & 3 : (_rotation + 3) & 3);
+        _saveRotation = true;
+        _swipe = right ? SwipeEvent::Right : SwipeEvent::Left;
+        _pressZone = Z_NONE;
+        return;
+    }
+
+    const uint8_t zone = _pressZone;
+    _pressZone = Z_NONE;
+    if (_moved || _repeats > 0 || zone == Z_NONE) return;
+    _onTap(zone, s, now);
+}
+
+void StatusDisplay::_onTap(uint8_t zone, const StatusSnapshot& s, uint32_t now) {
+    const bool faulted = s.fault && strcmp(s.fault, "NONE") != 0;
+    switch (zone) {
+        case Z_TAB_STATUS: _page = 0; break;
+        case Z_TAB_SET:    _page = 1; break;
+        case Z_PILL:       if (s.running) _post("OFF"); break;   // stop from any page
+        case Z_RUN:
+            if (faulted) {
+                _post("CLR");
+            } else if (s.running) {
+                _post("OFF");
+                _armMs = 0;
+            } else if (_armed(now)) {
+                _post("ON");
+                _armMs = 0;
+            } else {
+                _armMs = now ? now : 1;
+            }
+            break;
+        case Z_MINUS: _step(s, -1, false); break;
+        case Z_PLUS:  _step(s, +1, false); break;
+        default:
+            if (zone >= Z_ROW0 && zone < Z_ROW0 + SET_ROWS) _selRow = zone - Z_ROW0;
+            break;
     }
 }
 
-// dpx/dpy are in panel coordinates; turn them into what the viewer sees with
-// the current rotation (same mapping as Arduino_Canvas), then act on a
-// mostly horizontal swipe: right = a quarter turn one way, left = back.
-void StatusDisplay::_onSwipe(int16_t dpx, int16_t dpy) {
-    int16_t dx, dy;
-    switch (_rotation) {
-        case 1:  dx = dpy;  dy = -dpx; break;
-        case 2:  dx = -dpx; dy = -dpy; break;
-        case 3:  dx = -dpy; dy = dpx;  break;
-        default: dx = dpx;  dy = dpy;  break;
+StatusDisplay::Param StatusDisplay::_rowParam(bool spwm, uint8_t row) const {
+    static const Param kSq[SET_ROWS]   = {P_MODE, P_FREQ, P_TON, P_TOFF, P_DUTY, P_DT, P_ILIM};
+    static const Param kSpwm[SET_ROWS] = {P_MODE, P_FREQ, P_M, P_FC, P_RAMP, P_DT, P_ILIM};
+    if (row >= SET_ROWS) row = 0;
+    return spwm ? kSpwm[row] : kSq[row];
+}
+
+// One -/+ step of the selected setting, sent as a normal text command.
+// Values are clamped to what the bridge accepts so a held button stops at
+// the limit instead of filling the screen with errors.
+void StatusDisplay::_step(const StatusSnapshot& s, int dir, bool fast) {
+    const Param p = _rowParam(s.spwm, _selRow);
+    char cmd[UI_CMD_LEN];
+    float v = _editVal;
+    const float minPulseUs = fmaxf(1.0f, 2.0f * s.deadTimeNs / 1000.0f) * 1.001f;
+
+    switch (p) {
+        case P_MODE:
+            if (s.running) { _note("Stop the output to change mode"); return; }
+            _post(dir > 0 ? "MODE SPWM" : "MODE SQ");
+            return;
+        case P_FREQ:
+            v = decadeStep(v, dir, fast);
+            if (s.spwm) v = clampf(v, 0.1f, fminf(1000.0f, s.carrierHz / 10.0f));
+            else        v = clampf(v, 5.0f, 100000.0f);
+            snprintf(cmd, sizeof(cmd), "F %.6g", v);
+            break;
+        case P_TON:
+        case P_TOFF: {
+            const float other = (p == P_TON) ? s.toffUs : s.tonUs;
+            v = decadeStep(v, dir, fast);
+            v = clampf(v, fmaxf(minPulseUs, 10.0f - other), 200000.0f - other);
+            snprintf(cmd, sizeof(cmd), "%s %.6g", p == P_TON ? "TON" : "TOFF", v);
+            break;
+        }
+        case P_DUTY:
+            v = clampf(linStep(v, dir, fast ? 5.0f : 1.0f), 1.0f, 99.0f);
+            snprintf(cmd, sizeof(cmd), "DUTY %.6g", v);
+            break;
+        case P_M:
+            v = clampf(linStep(v, dir, fast ? 0.05f : 0.01f), 0.0f, 0.95f);
+            snprintf(cmd, sizeof(cmd), "M %.3f", v);
+            break;
+        case P_FC:
+            v = clampf(linStep(v, dir, fast ? 5000.0f : 500.0f), 2000.0f, 50000.0f);
+            snprintf(cmd, sizeof(cmd), "FC %lu", (unsigned long)lroundf(v));
+            break;
+        case P_RAMP:
+            v = clampf(linStep(v, dir, fast ? 0.5f : 0.05f), 0.05f, 100.0f);
+            snprintf(cmd, sizeof(cmd), "RAMP %.3f", v);
+            break;
+        case P_DT:
+            v = clampf(linStep(v, dir, fast ? 100.0f : 10.0f), 50.0f, 5000.0f);
+            snprintf(cmd, sizeof(cmd), "DT %lu", (unsigned long)lroundf(v));
+            break;
+        case P_ILIM:
+            v = clampf(linStep(v, dir, fast ? 0.5f : 0.1f), 0.2f, 3.9f);
+            snprintf(cmd, sizeof(cmd), "ILIM %.2f", v);
+            break;
     }
-    if (abs(dx) < SWIPE_MIN_PX || abs(dx) < 2 * abs(dy)) return;
-
-    const bool right = dx > 0;
-    _applyRotation(right ? (_rotation + 1) & 3 : (_rotation + 3) & 3);
-    _saveRotation = true;
-    _swipe = right ? SwipeEvent::Right : SwipeEvent::Left;
+    if (v == _editVal) return;   // at the limit
+    _editVal = v;
+    _post(cmd);
 }
 
-static void fmtFreq(char* out, size_t n, float hz) {
-    if (hz >= 1000.0f) snprintf(out, n, "%.2fkHz", hz / 1000.0f);
-    else               snprintf(out, n, "%.1fHz", hz);
+void StatusDisplay::_addZone(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t id) {
+    if (_nZones >= sizeof(_zones) / sizeof(_zones[0])) return;
+    _zones[_nZones++] = {x, y, w, h, id};
 }
 
-void StatusDisplay::_draw(const StatusSnapshot& s) {
+uint8_t StatusDisplay::_hit(int16_t x, int16_t y) const {
+    for (uint8_t i = 0; i < _nZones; i++) {
+        const Rect& r = _zones[i];
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r.id;
+    }
+    return Z_NONE;
+}
+
+bool StatusDisplay::_isPressed(uint8_t id) const {
+    return _down && !_moved && _pressZone == id;
+}
+
+// ---------------------------------------------------------------- drawing
+
+void StatusDisplay::_draw(const StatusSnapshot& s, uint32_t now) {
     if (!_ready) return;
     const bool faulted = s.fault && strcmp(s.fault, "NONE") != 0;
-    const uint16_t barColor = faulted ? C_FAULT : (s.running ? C_RUN : C_OFF);
+    const bool portrait = s_canvas->width() < s_canvas->height();
 
+    _nZones = 0;
     s_canvas->fillScreen(C_BG);
-    if (s_canvas->width() > s_canvas->height()) _drawLandscape(s, faulted, barColor);
-    else                                        _drawPortrait(s, faulted, barColor);
+    _drawHeader(s, faulted, portrait);
+    if (_page == 0) _drawStatus(s, faulted, portrait, now);
+    else            _drawSettings(s, portrait);
+    _drawBanner(s, faulted, now);
     s_canvas->flush();
 }
 
-// 320 x 172
-void StatusDisplay::_drawLandscape(const StatusSnapshot& s, bool faulted, uint16_t barColor) {
+// Tabs on the left, output state on the right (tap it to stop).
+void StatusDisplay::_drawHeader(const StatusSnapshot& s, bool faulted, bool portrait) {
     Arduino_Canvas* g = s_canvas;
     const int16_t W = g->width();
-    char buf[40], f[16];
+    g->fillRect(0, 0, W, 26, C_PANEL);
 
-    // header: state on the left, mode and frequency on the right
-    g->fillRect(0, 0, W, 28, barColor);
-    g->setTextSize(2);
-    g->setTextColor(C_TEXT);
-    g->setCursor(8, 6);
-    g->print(faulted ? "FAULT" : (s.running ? "RUN" : "OFF"));
-    fmtFreq(f, sizeof(f), s.freqHz);
-    snprintf(buf, sizeof(buf), "%s %s", s.spwm ? "SPWM" : "SQ", f);
-    g->setCursor(W - 8 - (int16_t)strlen(buf) * 12, 6);
-    g->print(buf);
+    const int16_t t1 = portrait ? 68 : 82;
+    const int16_t t2 = portrait ? 44 : 60;
+    text(F_BOLD, _page == 0 ? C_TEXT : C_DIM, t1 / 2, 18, "STATUS", A_CENTER);
+    text(F_BOLD, _page == 1 ? C_TEXT : C_DIM, t1 + t2 / 2, 18, "SET", A_CENTER);
+    if (_page == 0) g->fillRect(8, 23, t1 - 16, 3, C_ACCENT);
+    else            g->fillRect(t1 + 6, 23, t2 - 12, 3, C_ACCENT);
+    _addZone(0, 0, t1, 28, Z_TAB_STATUS);
+    _addZone(t1, 0, t2, 28, Z_TAB_SET);
 
-    // big readings
-    g->setTextSize(1);
-    g->setTextColor(C_DIM);
-    g->setCursor(8, 36);
-    g->print("VIN");
-    g->setCursor(W / 2 + 8, 36);
-    g->print("I RMS");
-
-    g->setTextSize(3);
-    g->setTextColor(C_VOLT);
-    g->setCursor(8, 48);
-    snprintf(buf, sizeof(buf), "%.2fV", s.vin);
-    g->print(buf);
-    g->setTextColor(C_AMP);
-    g->setCursor(W / 2 + 8, 48);
-    snprintf(buf, sizeof(buf), "%.3fA", s.iRms);
-    g->print(buf);
-
-    // detail rows
-    g->setTextSize(2);
-    g->setTextColor(C_TEXT);
-    g->setCursor(8, 80);
-    snprintf(buf, sizeof(buf), "VA %.2f  VB %.2f", s.va, s.vb);
-    g->print(buf);
-    g->setCursor(8, 100);
-    snprintf(buf, sizeof(buf), "IPK %.2fA IAV %.2fA", s.iPk, s.iAvg);
-    g->print(buf);
-    g->setCursor(8, 120);
-    if (s.spwm) snprintf(buf, sizeof(buf), "M %.2f/%.2f FC %.1fk", s.modActual, s.modTarget, s.carrierHz / 1000.0f);
-    else        snprintf(buf, sizeof(buf), "Square 50%% duty");
-    g->print(buf);
-    g->setCursor(8, 140);
-    snprintf(buf, sizeof(buf), "DT %luns ILIM %.1fA", (unsigned long)s.deadTimeNs, s.ilimA);
-    g->print(buf);
-
-    // footer
-    g->setTextSize(1);
-    g->setCursor(8, 162);
-    if (faulted) {
-        g->setTextColor(C_FAULT);
-        snprintf(buf, sizeof(buf), "FAULT: %s  (send CLR)", s.fault);
-    } else {
-        g->setTextColor(C_DIM);
-        snprintf(buf, sizeof(buf), "VMAX %.1fV   swipe <> to rotate", s.vmaxV);
-    }
-    g->print(buf);
+    const int16_t pw = portrait ? 50 : 92;
+    const int16_t px = W - pw - 4;
+    const uint16_t col = faulted ? C_FAULT : (s.running ? C_RUN : C_OFF);
+    g->fillRoundRect(px, 3, pw, 20, 10, col);
+    if (_isPressed(Z_PILL)) g->drawRoundRect(px, 3, pw, 20, 10, C_TEXT);
+    const char* label = faulted ? "FAULT" : (s.running ? (portrait ? "ON" : "OUTPUT ON") : "OFF");
+    text(F_BOLD, C_TEXT, px + pw / 2, 18, label, A_CENTER);
+    if (s.running) _addZone(px - 8, 0, pw + 12, 28, Z_PILL);
 }
 
-// 172 x 320
-void StatusDisplay::_drawPortrait(const StatusSnapshot& s, bool faulted, uint16_t barColor) {
+void StatusDisplay::_drawWave(const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h) {
     Arduino_Canvas* g = s_canvas;
+    g->fillRoundRect(x, y, w, h, 6, C_PANEL);
+    const int16_t mid = y + h / 2;
+    const int16_t amp = h / 2 - 7;
+    for (int16_t xx = x + 6; xx < x + w - 6; xx += 6) g->drawFastHLine(xx, mid, 3, C_LINE);
+
+    const uint16_t cPos = s.running ? C_POS : C_DIM;
+    const uint16_t cNeg = s.running ? C_NEG : C_DIM;
+    const uint16_t cEdge = s.running ? C_TEXT : C_LINE;
+    const int16_t x0 = x + 8, x1 = x + w - 8;
+    const int16_t pw = (x1 - x0) / 2;   // two periods
+
+    if (!s.spwm) {
+        for (int k = 0; k < 2; k++) {
+            const int16_t xs = x0 + k * pw;
+            int16_t xt = xs + (int16_t)lroundf(pw * s.duty);
+            if (xt < xs + 2) xt = xs + 2;
+            if (xt > xs + pw - 2) xt = xs + pw - 2;
+            const int16_t xe = xs + pw;
+            if (k == 0) g->fillRect(xs, mid - amp, 2, amp, cEdge);
+            else        g->fillRect(xs, mid - amp, 2, 2 * amp + 2, cEdge);
+            g->fillRect(xs, mid - amp, xt - xs, 2, cPos);
+            g->fillRect(xt, mid - amp, 2, 2 * amp + 2, cEdge);
+            g->fillRect(xt, mid + amp, xe - xt, 2, cNeg);
+        }
+        g->fillRect(x0 + 2 * pw, mid, 2, amp + 2, cEdge);
+    } else {
+        const float m = s.running ? s.modActual : s.modTarget;
+        const float a = amp * (m / 0.95f);
+        int16_t prevY = mid;
+        for (int16_t xx = x0; xx <= x1; xx++) {
+            const float ph = (xx - x0) * (6.2831853f / pw);
+            const int16_t yy = mid - (int16_t)lroundf(sinf(ph) * a);
+            const uint16_t c = yy <= mid ? cPos : cNeg;
+            const int16_t ya = yy < prevY ? yy : prevY;
+            const int16_t yb = yy < prevY ? prevY : yy;
+            g->drawFastVLine(xx, ya, yb - ya + 2, c);
+            prevY = yy;
+        }
+    }
+}
+
+void StatusDisplay::_drawRunButton(const StatusSnapshot& s, bool faulted, int16_t x, int16_t y,
+                                   int16_t w, int16_t h, uint32_t now) {
+    Arduino_Canvas* g = s_canvas;
+    const char* main;
+    const char* sub;
+    uint16_t col;
+    if (faulted)           { col = C_FAULT; main = "CLEAR";  sub = "reset fault"; }
+    else if (s.running)    { col = C_STOP;  main = "STOP";   sub = "output is on"; }
+    else if (_armed(now))  { col = C_ARM;   main = "START?"; sub = "tap again"; }
+    else                   { col = C_RUN;   main = "START";  sub = "output is off"; }
+
+    g->fillRoundRect(x, y, w, h, 10, col);
+    if (_isPressed(Z_RUN)) {
+        g->drawRoundRect(x, y, w, h, 10, C_TEXT);
+        g->drawRoundRect(x + 1, y + 1, w - 2, h - 2, 9, C_TEXT);
+    }
+    text(F_MID, C_TEXT, x + w / 2, y + h / 2 + 3, main, A_CENTER);
+    text(F_SMALL, C_TEXT, x + w / 2, y + h - 9, sub, A_CENTER);
+    _addZone(x, y, w, h, Z_RUN);
+}
+
+void StatusDisplay::_drawStatus(const StatusSnapshot& s, bool faulted, bool portrait, uint32_t now) {
+    Arduino_Canvas* g = s_canvas;
+    char buf[40], a[20], b[20];
+
+    // mode chip + output frequency
+    const char* mode = s.spwm ? "SPWM" : "SQUARE";
+    const int16_t cw = textWidth(F_BOLD, mode) + 14;
+    g->fillRoundRect(6, 32, cw, 20, 5, C_SEL);
+    text(F_BOLD, C_TEXT, 6 + cw / 2, 47, mode, A_CENTER);
+    fmtFreq(buf, sizeof(buf), s.spwm ? s.spwmHz : s.sqHz);
+    text(F_MID, C_TEXT, 6 + cw + 8, 50, buf);
+
+    const int16_t ww = portrait ? 160 : 200;
+    _drawWave(s, 6, 56, ww, portrait ? 44 : 46);
+
+    // what the wave means
+    if (!s.spwm) {
+        fmtTime(a, sizeof(a), s.tonUs);
+        fmtTime(b, sizeof(b), s.toffUs);
+        snprintf(buf, sizeof(buf), "+%s", a);
+        text(F_SMALL, C_POS, 6, 118, buf);
+        snprintf(buf, sizeof(buf), "-%s", b);
+        text(F_SMALL, C_NEG, 6 + ww, 118, buf, A_RIGHT);
+        if (!portrait) {
+            snprintf(buf, sizeof(buf), "%.0f%%", s.duty * 100.0f);
+            text(F_SMALL, C_DIM, 6 + ww / 2, 118, buf, A_CENTER);
+        }
+    } else {
+        snprintf(buf, sizeof(buf), "M %.2f/%.2f", s.modActual, s.modTarget);
+        text(F_SMALL, C_POS, 6, 118, buf);
+        snprintf(buf, sizeof(buf), "FC %.1fk", s.carrierHz / 1000.0f);
+        text(F_SMALL, C_NEG, 6 + ww, 118, buf, A_RIGHT);
+    }
+
+    if (!portrait) {
+        // 320 x 172: readings on the left, the run button on the right
+        text(F_SMALL, C_DIM, 6, 136, "VIN");
+        text(F_SMALL, C_DIM, 108, 136, "I RMS");
+        snprintf(buf, sizeof(buf), "%.2f V", s.vin);
+        text(F_MID, C_POS, 6, 157, buf);
+        snprintf(buf, sizeof(buf), "%.3f A", s.iRms);
+        text(F_MID, C_NEG, 108, 157, buf);
+        snprintf(buf, sizeof(buf), "VA %.1f  VB %.1f  Ipk %.2f", s.va, s.vb, s.iPk);
+        text(F_SMALL, C_DIM, 6, 171, buf);
+
+        _drawRunButton(s, faulted, 214, 32, 102, 72, now);
+        snprintf(buf, sizeof(buf), "DT %lu ns", (unsigned long)s.deadTimeNs);
+        text(F_SMALL, C_DIM, 216, 124, buf);
+        snprintf(buf, sizeof(buf), "ILIM %.1f A", s.ilimA);
+        text(F_SMALL, C_DIM, 216, 144, buf);
+        snprintf(buf, sizeof(buf), "VMAX %.0f V", s.vmaxV);
+        text(F_SMALL, C_DIM, 216, 164, buf);
+    } else {
+        // 172 x 320
+        text(F_SMALL, C_DIM, 6, 140, "VIN");
+        text(F_SMALL, C_DIM, 92, 140, "I RMS");
+        snprintf(buf, sizeof(buf), "%.2f V", s.vin);
+        text(F_MID, C_POS, 6, 163, buf);
+        snprintf(buf, sizeof(buf), "%.3f A", s.iRms);
+        text(F_MID, C_NEG, 92, 163, buf);
+        snprintf(buf, sizeof(buf), "VA %.1f   VB %.1f", s.va, s.vb);
+        text(F_SMALL, C_DIM, 6, 188, buf);
+        snprintf(buf, sizeof(buf), "Ipk %.2f A  Iav %.2f", s.iPk, s.iAvg);
+        text(F_SMALL, C_DIM, 6, 208, buf);
+        snprintf(buf, sizeof(buf), "DT %lu ns  ILIM %.1f A", (unsigned long)s.deadTimeNs, s.ilimA);
+        text(F_SMALL, C_DIM, 6, 228, buf);
+
+        _drawRunButton(s, faulted, 6, 240, 160, 74, now);
+    }
+}
+
+void StatusDisplay::_drawStepButton(bool plus, const StatusSnapshot& s, int16_t x, int16_t y,
+                                    int16_t w, int16_t h) {
+    Arduino_Canvas* g = s_canvas;
+    const uint8_t id = plus ? Z_PLUS : Z_MINUS;
+    const Param p = _rowParam(s.spwm, _selRow);
+    const bool modeRow = p == P_MODE;
+    const bool disabled = modeRow && s.running;
+    const bool current = modeRow && (plus == s.spwm);   // the mode already in use
+
+    uint16_t col = disabled ? C_PANEL : (current ? C_ACCENT : C_SEL);
+    if (_isPressed(id) && !disabled) col = C_ACCENT;
+    g->fillRoundRect(x, y, w, h, 10, col);
+    const uint16_t fg = disabled ? C_LINE : C_TEXT;
+    const int16_t cx = x + w / 2, cy = y + h / 2;
+    if (modeRow) {
+        text(F_MID, fg, cx, cy + 8, plus ? "SPWM" : "SQ", A_CENTER);
+    } else {
+        g->fillRect(cx - 14, cy - 3, 28, 6, fg);
+        if (plus) g->fillRect(cx - 3, cy - 14, 6, 28, fg);
+    }
+    _addZone(x, y, w, h, id);
+}
+
+void StatusDisplay::_drawSettings(const StatusSnapshot& s, bool portrait) {
+    Arduino_Canvas* g = s_canvas;
+    char buf[24];
     const int16_t W = g->width();
-    char buf[32], f[16];
+    const int16_t listW = portrait ? W : 218;
+    const int16_t rowH = portrait ? 24 : 20;
+    const int16_t base = portrait ? 17 : 15;
 
-    g->fillRect(0, 0, W, 28, barColor);
-    g->setTextSize(2);
-    g->setTextColor(C_TEXT);
-    g->setCursor(8, 6);
-    g->print(faulted ? "FAULT" : (s.running ? "RUN" : "OFF"));
-
-    fmtFreq(f, sizeof(f), s.freqHz);
-    snprintf(buf, sizeof(buf), "%s %s", s.spwm ? "SPWM" : "SQ", f);
-    g->setCursor(8, 36);
-    g->print(buf);
-
-    g->setTextSize(1);
-    g->setTextColor(C_DIM);
-    g->setCursor(8, 60);
-    g->print("VIN");
-    g->setCursor(8, 100);
-    g->print("I RMS");
-
-    g->setTextSize(3);
-    g->setTextColor(C_VOLT);
-    g->setCursor(8, 70);
-    snprintf(buf, sizeof(buf), "%.2fV", s.vin);
-    g->print(buf);
-    g->setTextColor(C_AMP);
-    g->setCursor(8, 110);
-    snprintf(buf, sizeof(buf), "%.3fA", s.iRms);
-    g->print(buf);
-
-    g->setTextSize(2);
-    g->setTextColor(C_TEXT);
-    int16_t y = 144;
-    auto row = [&](const char* text) {
-        g->setCursor(8, y);
-        g->print(text);
-        y += 20;
-    };
-    snprintf(buf, sizeof(buf), "VA  %.2f", s.va);  row(buf);
-    snprintf(buf, sizeof(buf), "VB  %.2f", s.vb);  row(buf);
-    snprintf(buf, sizeof(buf), "IPK %.2fA", s.iPk); row(buf);
-    snprintf(buf, sizeof(buf), "IAV %.2fA", s.iAvg); row(buf);
-    if (s.spwm) {
-        snprintf(buf, sizeof(buf), "M %.2f/%.2f", s.modActual, s.modTarget); row(buf);
-        snprintf(buf, sizeof(buf), "FC %.1fk", s.carrierHz / 1000.0f);         row(buf);
-    } else {
-        row("Square 50%");
-        row("");
+    for (uint8_t i = 0; i < SET_ROWS; i++) {
+        const Param p = _rowParam(s.spwm, i);
+        const int16_t y = 28 + i * rowH;
+        const bool sel = i == _selRow;
+        if (sel) g->fillRoundRect(2, y + 1, listW - 4, rowH - 2, 5, C_SEL);
+        else if (_isPressed(Z_ROW0 + i)) g->fillRoundRect(2, y + 1, listW - 4, rowH - 2, 5, C_PANEL);
+        text(F_SMALL, sel ? C_TEXT : C_DIM, 8, y + base, paramName(p));
+        fmtParam(buf, sizeof(buf), s, p);
+        text(F_BOLD, C_TEXT, listW - 8, y + base, buf, A_RIGHT);
+        _addZone(0, y, listW, rowH, Z_ROW0 + i);
     }
-    snprintf(buf, sizeof(buf), "DT %luns", (unsigned long)s.deadTimeNs); row(buf);
-    snprintf(buf, sizeof(buf), "ILIM %.1fA", s.ilimA);                    row(buf);
 
-    g->setTextSize(1);
-    g->setCursor(8, 308);
-    if (faulted) {
-        g->setTextColor(C_FAULT);
+    const Param p = _rowParam(s.spwm, _selRow);
+    if (!portrait) {
+        _drawStepButton(true, s, 224, 30, 92, 68);
+        _drawStepButton(false, s, 224, 102, 92, 68);
+    } else {
+        // the selected setting, big, above the buttons
+        g->drawFastHLine(6, 199, W - 12, C_LINE);
+        text(F_SMALL, C_DIM, 6, 218, paramName(p));
+        fmtParam(buf, sizeof(buf), s, p);
+        text(F_MID, C_TEXT, W / 2, 246, buf, A_CENTER);
+        _drawStepButton(false, s, 4, 256, 80, 60);
+        _drawStepButton(true, s, 88, 256, 80, 60);
+    }
+}
+
+// One line over the top of the body: a recent error, else an active fault.
+void StatusDisplay::_drawBanner(const StatusSnapshot& s, bool faulted, uint32_t now) {
+    const char* msg = nullptr;
+    char buf[48];
+    if (_localMsg[0] && now - _localMsgMs < MSG_SHOW_MS) {
+        msg = _localMsg;
+    } else if (s.msg[0] && now - s.msgMs < MSG_SHOW_MS) {
+        msg = s.msg;
+    } else if (faulted && _page == 0) {
         snprintf(buf, sizeof(buf), "FAULT: %s", s.fault);
-    } else {
-        g->setTextColor(C_DIM);
-        snprintf(buf, sizeof(buf), "VMAX %.1fV  swipe <>", s.vmaxV);
+        msg = buf;
     }
-    g->print(buf);
+    if (!msg) return;
+    s_canvas->fillRect(0, 27, s_canvas->width(), 24, C_FAULT);
+    text(F_BOLD, C_TEXT, s_canvas->width() / 2, 44, msg, A_CENTER);
 }

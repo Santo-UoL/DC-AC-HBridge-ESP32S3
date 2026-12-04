@@ -1,20 +1,22 @@
 // DC-AC H-bridge controller
 // Waveshare ESP32-S3-Touch-LCD-1.47 on the "DC-AC HBridge ESP32S3" PCB.
-// Serial console (USB CDC, 115200): type HELP for the commands.
-// The bridge always boots OFF; nothing switches until ON is sent.
+// Control from the touchscreen or the serial console (USB CDC, 115200, HELP).
+// The bridge always boots OFF; nothing switches until ON / START is given.
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include "HBridge.h"
 #include "PowerSense.h"
 #include "StatusLed.h"
 #include "StatusDisplay.h"
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 
 #define DEFAULT_ILIM_A      3.0f    // software trip, |I| (INA240 range is about +-4 A)
 #define DEFAULT_VIN_MAX_V   16.0f   // ADC tops out near 17 V
 #define ILIM_TRIP_SAMPLES   2       // consecutive samples over ILIM before tripping
 #define DEFAULT_TEL_MS      200
+#define SETTINGS_SAVE_MS    1500    // settle time before settings go to NVS
 
 HBridge bridge;
 PowerSense sense;
@@ -32,24 +34,78 @@ static uint32_t lastTelMs = 0;
 static char lineBuf[96];
 static size_t lineLen = 0;
 
+static char lastMsg[32] = "";       // last error, shown on the LCD for a while
+static uint32_t lastMsgMs = 0;
+
+static bool settingsDirty = false;
+static uint32_t settingsChangedMs = 0;
+
 static const char* faultName(Fault f) {
     switch (f) {
         case Fault::OverCurrent: return "OVERCURRENT";
         case Fault::OverVoltage: return "OVERVOLTAGE";
-        case Fault::StartFailed: return "START_FAILED";
+        case Fault::StartFailed: return "START FAILED";
         default: return "NONE";
     }
 }
 
+// ---------------------------------------------------------------- settings
+
+static void loadSettings() {
+    Preferences p;
+    if (!p.begin("cfg", true)) return;
+    bridge.setDeadTimeNs(p.getULong("dt", HB_DEFAULT_DEADTIME_NS));
+    bridge.setSquare(p.getFloat("sqf", HB_DEFAULT_SQ_FREQ_HZ), p.getFloat("sqd", HB_DEFAULT_SQ_DUTY));
+    bridge.setCarrier(p.getULong("fc", HB_DEFAULT_SPWM_FC_HZ));
+    bridge.setMode(HBMode::Spwm);
+    bridge.setFrequency(p.getFloat("spf", HB_DEFAULT_SPWM_FOUT_HZ));
+    bridge.setModulation(p.getFloat("m", HB_DEFAULT_MOD));
+    bridge.setRampPerSec(p.getFloat("ramp", HB_DEFAULT_RAMP_PER_S));
+    bridge.setMode(p.getUChar("mode", 0) == 1 ? HBMode::Spwm : HBMode::Square);
+    const float il = p.getFloat("ilim", DEFAULT_ILIM_A);
+    if (il > 0.1f && il < 4.0f) ilimA = il;
+    const float vm = p.getFloat("vmax", DEFAULT_VIN_MAX_V);
+    if (vm > 1.0f && vm < 17.0f) vinMaxV = vm;
+    p.end();
+}
+
+// Flash writes stall the cache, which would delay the SPWM interrupt, so
+// settings are only written while the bridge is off.
+static void saveSettingsIfDue() {
+    if (!settingsDirty || bridge.isRunning() || millis() - settingsChangedMs < SETTINGS_SAVE_MS) return;
+    Preferences p;
+    if (p.begin("cfg", false)) {
+        p.putUChar("mode", bridge.getMode() == HBMode::Spwm ? 1 : 0);
+        p.putFloat("sqf", bridge.getSquareHz());
+        p.putFloat("sqd", bridge.getDuty());
+        p.putFloat("spf", bridge.getSpwmHz());
+        p.putULong("fc", bridge.getCarrier());
+        p.putFloat("m", bridge.getModTarget());
+        p.putFloat("ramp", bridge.getRampPerSec());
+        p.putULong("dt", bridge.getDeadTimeNs());
+        p.putFloat("ilim", ilimA);
+        p.putFloat("vmax", vinMaxV);
+        p.end();
+    }
+    settingsDirty = false;
+}
+
+// ---------------------------------------------------------------- status
+
 static void publishStatus() {
     if (!displayOk) return;
-    StatusSnapshot s;
+    StatusSnapshot s = {};
     s.running = bridge.isRunning();
     s.spwm = bridge.getMode() == HBMode::Spwm;
-    s.freqHz = bridge.getFrequency();
+    s.sqHz = bridge.getSquareHz();
+    s.duty = bridge.getDuty();
+    s.tonUs = bridge.getTonUs();
+    s.toffUs = bridge.getToffUs();
+    s.spwmHz = bridge.getSpwmHz();
     s.carrierHz = bridge.getCarrier();
     s.modActual = bridge.getModActual();
     s.modTarget = bridge.getModTarget();
+    s.rampPerS = bridge.getRampPerSec();
     s.deadTimeNs = bridge.getDeadTimeNs();
     s.vin = sense.getVin();
     s.va = sense.getVa();
@@ -60,6 +116,8 @@ static void publishStatus() {
     s.ilimA = ilimA;
     s.vmaxV = vinMaxV;
     s.fault = faultName(fault);
+    strncpy(s.msg, lastMsg, sizeof(s.msg) - 1);
+    s.msgMs = lastMsgMs;
     display.publish(s);
 }
 
@@ -78,9 +136,10 @@ static void trip(Fault f) {
 }
 
 static void printTelemetry() {
-    Serial.printf("RUN:%d MODE:%s F:%.2f FC:%lu M:%.3f/%.3f DT:%lu VIN:%.2f VA:%.2f VB:%.2f "
-                  "I:%.3f IRMS:%.3f IPK:%.3f FLT:%s\n",
+    Serial.printf("RUN:%d MODE:%s F:%.3f D:%.1f TON:%.2f TOFF:%.2f FC:%lu M:%.3f/%.3f DT:%lu "
+                  "VIN:%.2f VA:%.2f VB:%.2f I:%.3f IRMS:%.3f IPK:%.3f FLT:%s\n",
                   bridge.isRunning(), bridge.getModeName(), bridge.getFrequency(),
+                  bridge.getDuty() * 100.0f, bridge.getTonUs(), bridge.getToffUs(),
                   (unsigned long)bridge.getCarrier(), bridge.getModActual(), bridge.getModTarget(),
                   (unsigned long)bridge.getDeadTimeNs(), sense.getVin(), sense.getVa(), sense.getVb(),
                   sense.getIavg(), sense.getIrms(), sense.getIpeak(), faultName(fault));
@@ -89,20 +148,23 @@ static void printTelemetry() {
 static void printHelp() {
     Serial.println(
         "Commands (case-insensitive):\n"
-        "  ON | OFF            start / stop the bridge (ON clears nothing: CLR a fault first)\n"
-        "  MODE SQ | SPWM      square wave or sine PWM\n"
-        "  F <Hz>              SQ: output freq 5..100000. SPWM: fundamental 0.1..1000 (<= FC/10)\n"
+        "  ON | OFF            start / stop the bridge (CLR a fault first)\n"
+        "  MODE SQ | SPWM      AC square (+V Ton / -V Toff) or sine PWM\n"
+        "  F <Hz>              SQ: 5..100000, keeps duty. SPWM: fundamental 0.1..1000 (<= FC/10)\n"
+        "  TON <us>            SQ: +V time, keeps Toff (F follows)\n"
+        "  TOFF <us>           SQ: -V time, keeps Ton (F follows)\n"
+        "  DUTY <%>            SQ: Ton share of the period, 1..99, keeps F\n"
         "  FC <Hz>             SPWM carrier 2000..50000\n"
         "  M <0..0.95>         SPWM modulation index (ramped)\n"
         "  RAMP <1/s>          SPWM ramp rate of M\n"
-        "  DT <ns>             dead time 50..5000\n"
+        "  DT <ns>             dead time 50..5000 (Ton and Toff must stay > 2 x DT)\n"
         "  ILIM <A>            software overcurrent trip\n"
         "  VMAX <V>            software VIN overvoltage trip\n"
         "  CAL                 measure the 0 A current offset (bridge off, no load current)\n"
         "  CLR                 clear a fault\n"
         "  TEL <ms> | TEL OFF  telemetry period\n"
         "  ROT <0..3>          LCD orientation (or swipe left/right on the screen)\n"
-        "  STAT | VER | HELP");
+        "  STAT | VER | HELP   settings are saved automatically while the bridge is off");
 }
 
 static void printVersion() {
@@ -116,8 +178,24 @@ static void printVersion() {
                   display.getRotation(), display.hasTouch() ? "OK" : "NONE");
 }
 
-static void reply(bool ok, const char* what) {
+static void setMsg(const char* m) {
+    strncpy(lastMsg, m, sizeof(lastMsg) - 1);
+    lastMsg[sizeof(lastMsg) - 1] = '\0';
+    lastMsgMs = millis();
+}
+
+// OK/ERR reply on serial; an error also shows on the LCD. A change to a
+// setting marks the settings for saving.
+static void reply(bool ok, const char* what, bool isSetting = false) {
     Serial.printf("%s %s\n", ok ? "OK" : "ERR", what);
+    if (!ok) {
+        char m[32];
+        snprintf(m, sizeof(m), "%s: out of range", what);
+        setMsg(m);
+    } else if (isSetting) {
+        settingsDirty = true;
+        settingsChangedMs = millis();
+    }
 }
 
 static void handleCommand(char* line) {
@@ -125,49 +203,64 @@ static void handleCommand(char* line) {
     char* cmd = strtok(line, " \t");
     char* arg = strtok(nullptr, " \t");
     if (!cmd) return;
+    const bool sq = bridge.getMode() == HBMode::Square;
 
     if (!strcmp(cmd, "ON") || !strcmp(cmd, "START")) {
-        if (fault != Fault::None) { reply(false, "fault active, send CLR"); return; }
-        if (sense.getVin() > vinMaxV) { reply(false, "VIN above VMAX"); return; }
-        ilimCount = 0;
-        if (bridge.start()) {
-            reply(true, "ON");
+        if (fault != Fault::None) {
+            Serial.println("ERR fault active, send CLR");
+            setMsg("Clear the fault first");
+        } else if (sense.getVin() > vinMaxV) {
+            Serial.println("ERR VIN above VMAX");
+            setMsg("VIN above VMAX");
         } else {
-            fault = Fault::StartFailed;
-            Serial.printf("ERR start: %s\n", bridge.lastError());
+            ilimCount = 0;
+            if (bridge.start()) {
+                Serial.println("OK ON");
+            } else {
+                fault = Fault::StartFailed;
+                Serial.printf("ERR start: %s\n", bridge.lastError());
+                setMsg(bridge.lastError());
+            }
         }
     } else if (!strcmp(cmd, "OFF") || !strcmp(cmd, "STOP")) {
         bridge.stop();
         reply(true, "OFF");
     } else if (!strcmp(cmd, "MODE") && arg) {
-        if (!strcmp(arg, "SQ")) reply(bridge.setMode(HBMode::Square), "MODE SQ");
-        else if (!strcmp(arg, "SPWM")) reply(bridge.setMode(HBMode::Spwm), "MODE SPWM");
-        else reply(false, "MODE SQ|SPWM");
+        if (!strcmp(arg, "SQ")) reply(bridge.setMode(HBMode::Square), "MODE", true);
+        else if (!strcmp(arg, "SPWM")) reply(bridge.setMode(HBMode::Spwm), "MODE", true);
+        else reply(false, "MODE");
     } else if (!strcmp(cmd, "F") && arg) {
-        reply(bridge.setFrequency(atof(arg)), "F");
+        reply(bridge.setFrequency(atof(arg)), "F", true);
+    } else if (!strcmp(cmd, "TON") && arg) {
+        reply(sq && bridge.setSquareTiming(atof(arg), bridge.getToffUs()), "TON", true);
+    } else if (!strcmp(cmd, "TOFF") && arg) {
+        reply(sq && bridge.setSquareTiming(bridge.getTonUs(), atof(arg)), "TOFF", true);
+    } else if (!strcmp(cmd, "DUTY") && arg) {
+        reply(sq && bridge.setDuty(atof(arg) / 100.0f), "DUTY", true);
     } else if (!strcmp(cmd, "FC") && arg) {
-        reply(bridge.setCarrier((uint32_t)atol(arg)), "FC");
+        reply(bridge.setCarrier((uint32_t)atol(arg)), "FC", true);
     } else if (!strcmp(cmd, "M") && arg) {
-        reply(bridge.setModulation(atof(arg)), "M");
+        reply(bridge.setModulation(atof(arg)), "M", true);
     } else if (!strcmp(cmd, "RAMP") && arg) {
-        reply(bridge.setRampPerSec(atof(arg)), "RAMP");
+        reply(bridge.setRampPerSec(atof(arg)), "RAMP", true);
     } else if (!strcmp(cmd, "DT") && arg) {
-        reply(bridge.setDeadTimeNs((uint32_t)atol(arg)), "DT");
+        reply(bridge.setDeadTimeNs((uint32_t)atol(arg)), "DT", true);
     } else if (!strcmp(cmd, "ILIM") && arg) {
         const float v = atof(arg);
         const bool ok = v > 0.1f && v < 4.0f;
         if (ok) ilimA = v;
-        reply(ok, "ILIM");
+        reply(ok, "ILIM", true);
     } else if (!strcmp(cmd, "VMAX") && arg) {
         const float v = atof(arg);
         const bool ok = v > 1.0f && v < 17.0f;
         if (ok) vinMaxV = v;
-        reply(ok, "VMAX");
+        reply(ok, "VMAX", true);
     } else if (!strcmp(cmd, "CAL")) {
-        if (bridge.isRunning()) { reply(false, "turn the bridge OFF first"); return; }
-        Serial.printf("OK CAL I0:%.1f mV\n", sense.calibrateZero());
+        if (bridge.isRunning()) { reply(false, "CAL needs bridge OFF"); }
+        else Serial.printf("OK CAL I0:%.1f mV\n", sense.calibrateZero());
     } else if (!strcmp(cmd, "CLR")) {
         fault = Fault::None;
+        lastMsg[0] = '\0';
         reply(true, "CLR");
     } else if (!strcmp(cmd, "TEL")) {
         if (arg && !strcmp(arg, "OFF")) telMs = 0;
@@ -185,7 +278,7 @@ static void handleCommand(char* line) {
     } else if (!strcmp(cmd, "HELP") || !strcmp(cmd, "?")) {
         printHelp();
     } else {
-        reply(false, "unknown command, try HELP");
+        Serial.println("ERR unknown command, try HELP");
     }
     refreshLed();
     publishStatus();
@@ -206,6 +299,21 @@ static void pollSerial() {
     }
 }
 
+// The touchscreen sends the same text commands, so both paths share the
+// validation and the bridge is only ever touched from loop() (core 1).
+static void pollTouchCommands() {
+    if (!displayOk) return;
+    char cmd[UI_CMD_LEN];
+    while (display.popCommand(cmd, sizeof(cmd))) {
+        Serial.printf("> %s (touch)\n", cmd);
+        handleCommand(cmd);
+    }
+    const SwipeEvent sw = display.takeSwipe();
+    if (sw != SwipeEvent::None) {
+        Serial.printf("SWIPE:%s ROT:%u\n", sw == SwipeEvent::Right ? "RIGHT" : "LEFT", display.getRotation());
+    }
+}
+
 static void checkProtection() {
     if (!bridge.isRunning()) return;
     if (sense.hasNewCurrent()) {
@@ -221,6 +329,7 @@ void setup() {
     bridge.begin();   // gates low first, before anything else
     led.begin();
     sense.begin();
+    loadSettings();
 
     Serial.begin(115200);
     const uint32_t t0 = millis();
@@ -237,19 +346,14 @@ void setup() {
 
 void loop() {
     pollSerial();
+    pollTouchCommands();
     const bool window = sense.update();
     if (window) publishStatus();
     checkProtection();
     if (window && bridge.isRunning() && sense.getVin() > vinMaxV) trip(Fault::OverVoltage);
     bridge.update();
     led.update();
-
-    if (displayOk) {
-        const SwipeEvent sw = display.takeSwipe();
-        if (sw != SwipeEvent::None) {
-            Serial.printf("SWIPE:%s ROT:%u\n", sw == SwipeEvent::Right ? "RIGHT" : "LEFT", display.getRotation());
-        }
-    }
+    saveSettingsIfDue();
 
     if (telMs && millis() - lastTelMs >= telMs) {
         lastTelMs = millis();

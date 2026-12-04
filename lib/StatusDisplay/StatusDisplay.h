@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Arduino.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 
 // On-board 1.47" LCD and touch of the Waveshare ESP32-S3-Touch-LCD-1.47.
 // Pins from Waveshare's own Arduino examples; none of them are used by the
@@ -26,27 +28,39 @@
 // left/right swipe on the screen or the ROT command, and kept in NVS.
 #define LCD_DEFAULT_ROTATION 1
 
-#define LCD_REFRESH_MS   200
-#define LCD_TICK_MS      20       // touch polling period
-#define LCD_TASK_CORE    0        // loop(), the MCPWM ISR and the ADC stay on core 1
+#define LCD_REFRESH_MS     200
+#define LCD_TICK_MS        20      // touch polling period
+#define LCD_TASK_CORE      0       // loop(), the MCPWM ISR and the ADC stay on core 1
 
-#define SWIPE_MIN_PX     50       // horizontal travel needed for a swipe
-#define SWIPE_MAX_MS     1500
-#define TOUCH_RELEASE_MS 120      // no touch report for this long = finger lifted
+#define SWIPE_MIN_PX       50      // horizontal travel needed for a swipe
+#define SWIPE_MAX_MS       1500
+#define TAP_SLOP_PX        18      // more travel than this is not a tap
+#define TOUCH_RELEASE_MS   150     // no touch report for this long = finger lifted
+#define TOUCH_MAX_HOLD_MS  15000   // safety: a hold never lasts longer than this
+#define HOLD_DELAY_MS      450     // -/+ held this long starts repeating
+#define HOLD_REPEAT_MS     110
+#define HOLD_FAST_MS       2000    // after this the step grows x10 (x5 for some)
+#define START_ARM_MS       3000    // START must be tapped twice within this time
+#define MSG_SHOW_MS        3500
+
+#define UI_CMD_LEN         32      // commands from the touchscreen, same text as serial
+#define UI_CMD_QUEUE       8
 
 // Everything the screen shows. main.cpp fills it; the display task copies it.
 struct StatusSnapshot {
     bool     running;
     bool     spwm;
-    float    freqHz;
+    float    sqHz, duty, tonUs, toffUs;          // square: f, Ton/(Ton+Toff), times
+    float    spwmHz;                             // SPWM fundamental
     uint32_t carrierHz;
-    float    modActual;
-    float    modTarget;
+    float    modActual, modTarget, rampPerS;
     uint32_t deadTimeNs;
     float    vin, va, vb;
     float    iAvg, iRms, iPk;
     float    ilimA, vmaxV;
     const char* fault;   // "NONE" when healthy; must point to a string literal
+    char     msg[32];    // last error from the command handler
+    uint32_t msgMs;      // millis() when msg was set
 };
 
 enum class SwipeEvent : uint8_t { None, Left, Right };
@@ -61,6 +75,10 @@ public:
     // Cheap: copies the snapshot under a spinlock. Call as often as you like.
     void publish(const StatusSnapshot& s);
 
+    // Commands entered on the touchscreen ("F 1000", "ON", ...). loop() pops
+    // them and runs them through the serial command handler.
+    bool popCommand(char* out, size_t n);
+
     void    setRotation(uint8_t r);          // 0..3, applied by the task
     uint8_t getRotation() const { return _rotation; }
     bool    hasTouch() const    { return _touchOk; }
@@ -70,19 +88,47 @@ public:
 
     void setBacklight(bool on);
 
+    // Editable settings, in the order of the SET page rows.
+    enum Param : uint8_t { P_MODE, P_FREQ, P_TON, P_TOFF, P_DUTY, P_M, P_FC, P_RAMP, P_DT, P_ILIM };
+
 private:
+    // Touch targets, registered while drawing and hit-tested on touch.
+    enum Zone : uint8_t { Z_NONE, Z_TAB_STATUS, Z_TAB_SET, Z_PILL, Z_RUN, Z_MINUS, Z_PLUS, Z_ROW0 };
+    struct Rect { int16_t x, y, w, h; uint8_t id; };
+    static const uint8_t SET_ROWS = 7;
+
     static void _taskEntry(void* arg);
     static void IRAM_ATTR _onTouchInt();
-    void _pollTouch(uint32_t now);
+
+    bool _pollTouch(uint32_t now, const StatusSnapshot& s);
     bool _readTouch(int16_t& px, int16_t& py, uint8_t& count);
-    void _onSwipe(int16_t dpx, int16_t dpy);
+    void _toScreen(int16_t px, int16_t py, int16_t& x, int16_t& y) const;
+    void _release(uint32_t now, const StatusSnapshot& s);
+    void _onTap(uint8_t zone, const StatusSnapshot& s, uint32_t now);
+    void _step(const StatusSnapshot& s, int dir, bool fast);
+    void _post(const char* cmd);
+    void _note(const char* msg);
     void _applyRotation(uint8_t r);
-    void _draw(const StatusSnapshot& s);
-    void _drawLandscape(const StatusSnapshot& s, bool faulted, uint16_t barColor);
-    void _drawPortrait(const StatusSnapshot& s, bool faulted, uint16_t barColor);
+
+    void _addZone(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t id);
+    uint8_t _hit(int16_t x, int16_t y) const;
+    bool _isPressed(uint8_t id) const;
+    bool _armed(uint32_t now) const { return _armMs && now - _armMs < START_ARM_MS; }
+    Param _rowParam(bool spwm, uint8_t row) const;
+
+    void _draw(const StatusSnapshot& s, uint32_t now);
+    void _drawHeader(const StatusSnapshot& s, bool faulted, bool portrait);
+    void _drawStatus(const StatusSnapshot& s, bool faulted, bool portrait, uint32_t now);
+    void _drawSettings(const StatusSnapshot& s, bool portrait);
+    void _drawWave(const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h);
+    void _drawRunButton(const StatusSnapshot& s, bool faulted, int16_t x, int16_t y,
+                        int16_t w, int16_t h, uint32_t now);
+    void _drawStepButton(bool plus, const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h);
+    void _drawBanner(const StatusSnapshot& s, bool faulted, uint32_t now);
 
     StatusSnapshot _shared = {};
     portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
+    QueueHandle_t _cmdQ = nullptr;
     bool _ready = false;
     bool _touchOk = false;
 
@@ -91,8 +137,22 @@ private:
     volatile SwipeEvent _swipe = SwipeEvent::None;
     bool _saveRotation = false;   // NVS write waits until the bridge is off
 
-    // touch tracking (display task only)
+    // UI state (display task only)
+    uint8_t  _page = 0;           // 0 = STATUS, 1 = SET
+    uint8_t  _selRow = 1;         // SET page: selected row (FREQ)
+    uint32_t _armMs = 0;          // START armed at this time
+    float    _editVal = 0.0f;     // value being stepped with -/+
+    char     _localMsg[32] = "";
+    uint32_t _localMsgMs = 0;
+
+    Rect    _zones[20];
+    uint8_t _nZones = 0;
+
+    // touch tracking (display task only), screen coordinates
     bool     _down = false;
+    bool     _moved = false;
+    uint8_t  _pressZone = Z_NONE;
+    uint16_t _repeats = 0;
     int16_t  _startX = 0, _startY = 0, _lastX = 0, _lastY = 0;
-    uint32_t _downMs = 0, _seenMs = 0;
+    uint32_t _downMs = 0, _seenMs = 0, _lastRepeatMs = 0;
 };

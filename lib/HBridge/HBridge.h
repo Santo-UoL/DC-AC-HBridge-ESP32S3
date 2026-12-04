@@ -14,6 +14,7 @@
 
 #define HB_DEFAULT_DEADTIME_NS   300     // same as the LTspice model
 #define HB_DEFAULT_SQ_FREQ_HZ    20000.0f
+#define HB_DEFAULT_SQ_DUTY       0.50f   // Ton / (Ton + Toff)
 #define HB_DEFAULT_SPWM_FOUT_HZ  50.0f
 #define HB_DEFAULT_SPWM_FC_HZ    20000
 #define HB_DEFAULT_MOD           0.80f
@@ -24,13 +25,16 @@
 #define HB_DT_MAX_NS        5000
 #define HB_SQ_MIN_HZ        5.0f
 #define HB_SQ_MAX_HZ        100000.0f
+#define HB_SQ_MIN_DUTY      0.01f
+#define HB_SQ_MAX_DUTY      0.99f
+#define HB_SQ_MIN_PULSE_US  1.0f      // and never below 2 x dead time
 #define HB_FC_MIN_HZ        2000
 #define HB_FC_MAX_HZ        50000
 #define HB_FOUT_MIN_HZ      0.1f
 #define HB_FOUT_MAX_HZ      1000.0f
 
 enum class HBMode : uint8_t {
-    Square,  // bipolar 50% square: A high / B low, then the reverse
+    Square,  // AC square: +VIN for Ton (leg A high), -VIN for Toff (leg B high)
     Spwm     // unipolar sine PWM, centre-aligned, A = 0.5+m/2 sin, B = 0.5-m/2 sin
 };
 
@@ -43,11 +47,15 @@ public:
     void stop();    // low sides on briefly, then every gate off
     void update();  // ramps the SPWM modulation index; call every loop()
 
-    // Setters return false if the value is out of range. Changing mode,
-    // carrier, dead time or the square-wave frequency while running restarts
-    // the bridge; the SPWM output frequency and index change on the fly.
+    // Setters return false if the value is out of range. Square F/Ton/Toff/
+    // duty and the SPWM output frequency and index change on the fly (a
+    // square period too long for the running timer restarts it). Mode,
+    // carrier and dead time restart the bridge.
     bool setMode(HBMode mode);
-    bool setFrequency(float hz);      // Square: output freq. SPWM: fundamental
+    bool setFrequency(float hz);      // Square: output freq (keeps duty). SPWM: fundamental
+    bool setSquare(float hz, float duty);
+    bool setDuty(float duty);                       // Square, 0.01..0.99
+    bool setSquareTiming(float tonUs, float toffUs);
     bool setCarrier(uint32_t hz);     // SPWM carrier
     bool setDeadTimeNs(uint32_t ns);
     bool setModulation(float m);      // SPWM target index, 0..HB_MAX_MOD
@@ -58,6 +66,11 @@ public:
     const char* getModeName() const    { return _mode == HBMode::Spwm ? "SPWM" : "SQ"; }
     float       getFrequency() const   { return _mode == HBMode::Spwm ? _foutHz : _sqHz; }
     uint32_t    getCarrier() const     { return _fcHz; }
+    float       getSquareHz() const    { return _sqHz; }
+    float       getSpwmHz() const      { return _foutHz; }
+    float       getDuty() const        { return _sqDuty; }
+    float       getTonUs() const       { return 1e6f / _sqHz * _sqDuty; }
+    float       getToffUs() const      { return 1e6f / _sqHz * (1.0f - _sqDuty); }
     uint32_t    getDeadTimeNs() const  { return _dtNs; }
     uint32_t    getDeadTimeTicks() const { return _dtTicks; }
     float       getModTarget() const   { return _modTarget; }
@@ -73,14 +86,18 @@ private:
     void _parkPins();
     bool _restartIfRunning();
     void _updatePhaseStep();
+    float    _sqMinPulseUs(uint32_t dtNs) const;
+    bool     _sqValid(float hz, float duty, uint32_t dtNs) const;
+    uint32_t _sqCompare(uint32_t periodTicks) const;
     static bool _onEmpty(mcpwm_timer_handle_t timer,
                          const mcpwm_timer_event_data_t* edata, void* ctx);
 
     int _pinH[2] = {HB_PIN_HA, HB_PIN_HB};
     int _pinL[2] = {HB_PIN_LA, HB_PIN_LB};
 
-    HBMode   _mode = HBMode::Spwm;
+    HBMode   _mode = HBMode::Square;
     float    _sqHz = HB_DEFAULT_SQ_FREQ_HZ;
+    float    _sqDuty = HB_DEFAULT_SQ_DUTY;
     float    _foutHz = HB_DEFAULT_SPWM_FOUT_HZ;
     uint32_t _fcHz = HB_DEFAULT_SPWM_FC_HZ;
     uint32_t _dtNs = HB_DEFAULT_DEADTIME_NS;

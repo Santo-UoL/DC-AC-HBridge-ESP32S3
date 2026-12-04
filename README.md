@@ -31,32 +31,41 @@ If upload does not start, hold BOOT while plugging in USB.
 | 8 | J4.10 | VB_SENSE | OUTB / 5.545 (R23/R24) |
 | 7 | J4.11 | LED_STAT | D2 via R17, active high |
 | – | J4.4 | 3V3 | board powered from the PCB 3V3 rail (after SW2) |
-| 41, 42 | J4.5, J4.6 | – | touch I2C on the Waveshare board, not connected |
+| 41, 42 | J4.5, J4.6 | - | touch I2C on the Waveshare board, not connected |
 
 Current sign: positive = PHA → OUTA (leg A sourcing into the load).
 All sense inputs are ADC1, so they still work with WiFi on.
 
 ## Modes
 
-- **SQ**: bipolar 50 % square at `F` Hz (5 Hz – 100 kHz). Leg A high for the first half period, leg B
-  for the second. Full VIN appears across the load as soon as it starts.
-- **SPWM** (default): unipolar centre-aligned sine PWM. Carrier `FC` (default 20 kHz), fundamental `F`
+- **SQ** (default): AC square wave. Leg A is high for **Ton** (+VIN across the load), then leg B for
+  **Toff** (-VIN), with no zero step between them. `F = 1 / (Ton + Toff)` (5 Hz - 100 kHz) and
+  duty = Ton / (Ton + Toff) (1-99 %). Ton and Toff must each stay above 1 us and 2 x dead time.
+  F, Ton, Toff and duty change on the fly while running (a period too long for the running timer restarts it).
+- **SPWM**: unipolar centre-aligned sine PWM. Carrier `FC` (default 20 kHz), fundamental `F`
   (default 50 Hz), modulation index `M` (default 0.8, max 0.95) ramped from 0 at `RAMP` per second.
-  Leg A duty = ½ + M/2·sin, leg B = ½ − M/2·sin, so the load sees ±M·VIN at 2·FC ripple.
+  Leg A duty = 1/2 + M/2 sin, leg B = 1/2 - M/2 sin, so the load sees +-M*VIN at 2*FC ripple.
 
 Dead time (`DT`, default 300 ns) is inserted by MCPWM on both edges of each leg.
+
+Settings (mode, both frequencies, duty, FC, M, RAMP, DT, ILIM, VMAX) are saved to NVS about 1.5 s
+after the last change, but only while the bridge is OFF (a flash write would delay the SPWM interrupt).
+The bridge always boots OFF.
 
 ## Serial commands (115200, USB CDC)
 
 | Command | |
 |---|---|
-| `ON` / `OFF` | start / stop. The bridge always boots OFF |
+| `ON` / `OFF` | start / stop |
 | `MODE SQ` / `MODE SPWM` | |
-| `F <Hz>` | SQ output freq, or SPWM fundamental (≤ FC/10) |
-| `FC <Hz>` | SPWM carrier, 2000–50000 |
+| `F <Hz>` | SQ output frequency (keeps duty), or SPWM fundamental (<= FC/10) |
+| `TON <us>` | SQ +V time, keeps Toff (F follows) |
+| `TOFF <us>` | SQ -V time, keeps Ton (F follows) |
+| `DUTY <%>` | SQ Ton share of the period, keeps F |
+| `FC <Hz>` | SPWM carrier, 2000-50000 |
 | `M <0..0.95>` | SPWM modulation index |
 | `RAMP <1/s>` | how fast M follows its target |
-| `DT <ns>` | dead time, 50–5000 |
+| `DT <ns>` | dead time, 50-5000 |
 | `ILIM <A>` | software overcurrent trip (default 3 A) |
 | `VMAX <V>` | software VIN trip (default 16 V) |
 | `CAL` | re-measure the 0 A offset (bridge off) |
@@ -68,13 +77,13 @@ Dead time (`DT`, default 300 ns) is inserted by MCPWM on both edges of each leg.
 Telemetry line:
 
 ```
-RUN:1 MODE:SPWM F:50.00 FC:20000 M:0.800/0.800 DT:300 VIN:7.02 VA:3.51 VB:3.49 I:0.002 IRMS:1.234 IPK:2.100 FLT:NONE
+RUN:1 MODE:SQ F:20000.000 D:80.0 TON:40.00 TOFF:10.00 FC:20000 M:0.000/0.800 DT:300 VIN:7.02 VA:3.51 VB:3.49 I:0.002 IRMS:1.234 IPK:2.100 FLT:NONE
 ```
 
 `VA`/`VB`/`I` are 200 ms averages, `IRMS`/`IPK` are over the same window (current sampled at 4 kHz).
-Changing `MODE`, `FC`, `DT`, or `F` in SQ mode while running restarts the bridge; `F` and `M` in SPWM change on the fly.
+Changing `MODE`, `FC` or `DT` while running restarts the bridge.
 
-`OFF` first turns both low sides on for 50 µs (the load current freewheels), then turns all four gates off.
+`OFF` first turns both low sides on for 50 us (the load current freewheels), then turns all four gates off.
 
 ## Hardware notes
 
@@ -84,22 +93,27 @@ Changing `MODE`, `FC`, `DT`, or `F` in SQ mode while running restarts the bridge
 - **Protection is software only.** Overcurrent is checked on 4 kHz samples and needs two in a row over
   `ILIM`; it will not save the FETs from a hard short. The INA240 output saturates at about +3.6 A / −4.1 A.
 - J4.4 ties the Waveshare 3V3 to the PCB 3V3 rail. With USB plugged in as well, both regulators drive that rail.
-## LCD status screen
+## LCD and touch control
 
-The on-board 1.47" LCD (JD9853, 172×320) shows, refreshed every 200 ms:
+The on-board 1.47" LCD (JD9853, 172x320) is a touch control panel with two tabs at the top and the
+output state on the right (**OUTPUT ON** green, **OFF** grey, **FAULT** red; tap it while running to stop).
 
-- header: **RUN** (green) / **OFF** (grey) / **FAULT** (red), mode and frequency
-- large: VIN and I RMS
-- VA, VB, I peak, I average, modulation index and carrier (SPWM), dead time, ILIM
-- footer: the fault reason (clear with `CLR`) or VMAX
+- **STATUS**: mode and output frequency, a live picture of the waveform (Ton/Toff to scale for SQ,
+  the sine for SPWM) with Ton, Toff and duty below it, VIN and I RMS, VA/VB/I peak, DT, ILIM, VMAX,
+  and the big button: **START** (tap twice within 3 s: the first tap arms it, START?), **STOP**
+  (one tap), or **CLEAR** when a fault is active.
+- **SET**: the settings list (SQ: mode, frequency, T on, T off, duty, dead time, I limit; SPWM: mode,
+  frequency, modulation index, carrier, ramp, dead time, I limit). Tap a row, then **-** / **+**.
+  Each tap is about 1 % (fixed steps for duty, DT, ILIM, M, FC, RAMP); hold to repeat, and after 2 s
+  the step grows x10. On the mode row the buttons read SQ / SPWM (mode changes only while OFF).
+
+The touchscreen sends the same text commands as the serial port (each is echoed as `> F 1000 (touch)`),
+so limits and errors are the same; an error shows as a red line at the top for a few seconds.
 
 **Orientation:** swipe right on the screen to turn the picture a quarter turn, swipe left to turn it back
-(landscape and portrait layouts), or send `ROT 0..3`. The choice is kept in NVS across reboots; it is
-written only while the bridge is OFF, because a flash write would delay the SPWM interrupt.
+(landscape and portrait layouts), or send `ROT 0..3`. Kept in NVS, written only while the bridge is OFF.
 
 Pins (on the Waveshare board, not the PCB): LCD SCK 38, MOSI 39, CS 21, DC 45, RST 40, backlight 46;
 touch AXS5106L on I2C 0x63, SDA 42, SCL 41, RST 47, INT 48.
 The screen and touch run in their own task on core 0, so they never block `loop()`.
 `VER` reports `LCD:OK ROT:n TOUCH:OK`; every swipe is logged as `SWIPE:LEFT|RIGHT ROT:n`.
-
-Not yet tested on hardware.
