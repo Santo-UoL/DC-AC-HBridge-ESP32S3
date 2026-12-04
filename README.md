@@ -71,13 +71,14 @@ The bridge always boots OFF.
 | `CAL` | re-measure the 0 A offset (bridge off) |
 | `CLR` | clear a fault |
 | `TEL <ms>` / `TEL OFF` | telemetry period (default 200 ms) |
+| `REC ON [ms]` / `REC OFF` / `REC` | record to the SD card (default one row per 200 ms), stop, status |
 | `ROT <0..3>` | LCD orientation (same as swiping) |
 | `STAT`, `VER`, `HELP` | |
 
 Telemetry line:
 
 ```
-RUN:1 MODE:SQ F:20000.000 D:80.0 TON:40.00 TOFF:10.00 FC:20000 M:0.000/0.800 DT:300 VIN:7.02 VA:3.51 VB:3.49 I:0.002 IRMS:1.234 IPK:2.100 FLT:NONE
+RUN:1 MODE:SQ F:20000.000 D:80.0 TON:40.00 TOFF:10.00 FC:20000 M:0.000/0.800 DT:300 VIN:7.02 VA:3.51 VB:3.49 I:0.002 IRMS:1.234 IPK:2.100 FLT:NONE REC:0
 ```
 
 `VA`/`VB`/`I` are 200 ms averages, `IRMS`/`IPK` are over the same window (current sampled at 4 kHz).
@@ -93,6 +94,25 @@ Changing `MODE`, `FC` or `DT` while running restarts the bridge.
 - **Protection is software only.** Overcurrent is checked on 4 kHz samples and needs two in a row over
   `ILIM`; it will not save the FETs from a hard short. The INA240 output saturates at about +3.6 A / −4.1 A.
 - J4.4 ties the Waveshare 3V3 to the PCB 3V3 rail. With USB plugged in as well, both regulators drive that rail.
+## SD card recording
+
+The TF slot of the Waveshare board (SDMMC 4-bit: CLK 16, CMD 15, D0 17, D1 18, D2 13, D3 14; FAT32 card)
+records CSV files `/LOG_0001.CSV`, `/LOG_0002.CSV`, ... Start and stop with the **REC** button on the
+STATUS page or `REC ON [ms]` / `REC OFF` over serial. While recording, the button shows the elapsed time
+and a red dot blinks in the header.
+
+```
+time_s,millis,run,mode,f_hz,duty_pct,ton_us,toff_us,m,dt_ns,vin_v,va_v,vb_v,i_avg_a,i_rms_a,i_pk_a,fault,event
+0.000,51234,0,SQ,9700.000,50.0,51.55,51.55,0.000,300,0.030,0.440,0.000,0.0070,0.0080,0.0270,NONE,REC ON FW 0.5.0
+```
+
+- One row per 200 ms PowerSense window (or every `ms`, 200-60000), with the 200 ms averages, RMS and peak.
+- Extra rows with the `event` column filled are added for ON/OFF, faults, CLR, every setting change
+  (the command text, from touch or serial) and REC ON/OFF.
+- The card is mounted at REC ON and unmounted at REC OFF, so take it out only when recording is off.
+  Data is flushed to the card every second. A missing or full card shows as an error on the LCD.
+- Card writes run in their own task on core 0, so a slow card never delays the protection checks in `loop()`.
+
 ## LCD and touch control
 
 The on-board 1.47" LCD (JD9853, 172x320) is a touch control panel with two tabs at the top and the
@@ -100,7 +120,7 @@ output state on the right (**OUTPUT ON** green, **OFF** grey, **FAULT** red; tap
 
 - **STATUS**: mode and output frequency, a live picture of the waveform (Ton/Toff to scale for SQ,
   the sine for SPWM) with Ton, Toff and duty below it, VIN and I RMS, VA/VB/I peak, DT, ILIM, VMAX,
-  and the big button: **START** (tap twice within 3 s: the first tap arms it, START?), **STOP**
+  the **REC** button (SD card recording), and the big button: **START** (tap twice within 3 s: the first tap arms it, START?), **STOP**
   (one tap), or **CLEAR** when a fault is active.
 - **SET**: the settings list (SQ: mode, frequency, T on, T off, duty, dead time, I limit; SPWM: mode,
   frequency, modulation index, carrier, ramp, dead time, I limit). Tap a row, then **-** / **+**.

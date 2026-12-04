@@ -9,8 +9,9 @@
 #include "PowerSense.h"
 #include "StatusLed.h"
 #include "StatusDisplay.h"
+#include "SdLogger.h"
 
-#define FW_VERSION "0.4.0"
+#define FW_VERSION "0.5.0"
 
 #define DEFAULT_ILIM_A      3.0f    // software trip, |I| (INA240 range is about +-4 A)
 #define DEFAULT_VIN_MAX_V   16.0f   // ADC tops out near 17 V
@@ -22,6 +23,7 @@ HBridge bridge;
 PowerSense sense;
 StatusLed led;
 StatusDisplay display;
+SdLogger rec;
 static bool displayOk = false;
 
 enum class Fault : uint8_t { None, OverCurrent, OverVoltage, StartFailed };
@@ -38,6 +40,7 @@ static char lastMsg[32] = "";       // last error, shown on the LCD for a while
 static uint32_t lastMsgMs = 0;
 
 static bool settingsDirty = false;
+static bool cmdChanged = false;      // last command changed the output or a setting (logged as an event)
 static uint32_t settingsChangedMs = 0;
 
 static const char* faultName(Fault f) {
@@ -116,9 +119,40 @@ static void publishStatus() {
     s.ilimA = ilimA;
     s.vmaxV = vinMaxV;
     s.fault = faultName(fault);
+    s.recording = rec.isRecording();
+    s.recBusy = rec.isBusy();
+    s.recSec = s.recording ? (millis() - rec.startMs()) / 1000 : 0;
     strncpy(s.msg, lastMsg, sizeof(s.msg) - 1);
     s.msgMs = lastMsgMs;
     display.publish(s);
+}
+
+// ---------------------------------------------------------------- recording
+
+static void logRow(const char* event) {
+    if (!rec.isRecording()) return;
+    LogRow r = {};
+    r.ms = millis();
+    r.running = bridge.isRunning();
+    r.spwm = bridge.getMode() == HBMode::Spwm;
+    r.freqHz = bridge.getFrequency();
+    r.dutyPct = bridge.getDuty() * 100.0f;
+    r.tonUs = bridge.getTonUs();
+    r.toffUs = bridge.getToffUs();
+    r.mod = bridge.getModActual();
+    r.deadTimeNs = bridge.getDeadTimeNs();
+    r.vin = sense.getVin();
+    r.va = sense.getVa();
+    r.vb = sense.getVb();
+    r.iAvg = sense.getIavg();
+    r.iRms = sense.getIrms();
+    r.iPk = sense.getIpeak();
+    r.fault = faultName(fault);
+    if (event) {
+        strncpy(r.event, event, sizeof(r.event) - 1);
+        for (char* p = r.event; *p; p++) if (*p == ',') *p = ' ';   // keep the CSV columns
+    }
+    rec.log(r);
 }
 
 static void refreshLed() {
@@ -132,17 +166,21 @@ static void trip(Fault f) {
     fault = f;
     refreshLed();
     Serial.printf("FAULT:%s VIN:%.2f I:%.3f\n", faultName(f), sense.getVin(), sense.getLastCurrent());
+    char ev[40];
+    snprintf(ev, sizeof(ev), "FAULT %s", faultName(f));
+    logRow(ev);
     publishStatus();
 }
 
 static void printTelemetry() {
     Serial.printf("RUN:%d MODE:%s F:%.3f D:%.1f TON:%.2f TOFF:%.2f FC:%lu M:%.3f/%.3f DT:%lu "
-                  "VIN:%.2f VA:%.2f VB:%.2f I:%.3f IRMS:%.3f IPK:%.3f FLT:%s\n",
+                  "VIN:%.2f VA:%.2f VB:%.2f I:%.3f IRMS:%.3f IPK:%.3f FLT:%s REC:%d\n",
                   bridge.isRunning(), bridge.getModeName(), bridge.getFrequency(),
                   bridge.getDuty() * 100.0f, bridge.getTonUs(), bridge.getToffUs(),
                   (unsigned long)bridge.getCarrier(), bridge.getModActual(), bridge.getModTarget(),
                   (unsigned long)bridge.getDeadTimeNs(), sense.getVin(), sense.getVa(), sense.getVb(),
-                  sense.getIavg(), sense.getIrms(), sense.getIpeak(), faultName(fault));
+                  sense.getIavg(), sense.getIrms(), sense.getIpeak(), faultName(fault),
+                  rec.isRecording());
 }
 
 static void printHelp() {
@@ -163,7 +201,8 @@ static void printHelp() {
         "  CAL                 measure the 0 A current offset (bridge off, no load current)\n"
         "  CLR                 clear a fault\n"
         "  TEL <ms> | TEL OFF  telemetry period\n"
-        "  ROT <0..3>          LCD orientation (or swipe left/right on the screen)\n"
+        "  REC ON [ms] | REC OFF | REC   record to the SD card (/LOG_nnnn.CSV, every 200 ms)\n"
+        "  ROT <0..3>          LCD orientation (or swipe on the screen)\n"
         "  STAT | VER | HELP   settings are saved automatically while the bridge is off");
 }
 
@@ -195,11 +234,16 @@ static void reply(bool ok, const char* what, bool isSetting = false) {
     } else if (isSetting) {
         settingsDirty = true;
         settingsChangedMs = millis();
+        cmdChanged = true;
     }
 }
 
 static void handleCommand(char* line) {
     for (char* p = line; *p; p++) *p = toupper((unsigned char)*p);
+    char orig[40];
+    strncpy(orig, line, sizeof(orig) - 1);
+    orig[sizeof(orig) - 1] = '\0';
+    cmdChanged = false;
     char* cmd = strtok(line, " \t");
     char* arg = strtok(nullptr, " \t");
     if (!cmd) return;
@@ -216,6 +260,7 @@ static void handleCommand(char* line) {
             ilimCount = 0;
             if (bridge.start()) {
                 Serial.println("OK ON");
+                cmdChanged = true;
             } else {
                 fault = Fault::StartFailed;
                 Serial.printf("ERR start: %s\n", bridge.lastError());
@@ -223,8 +268,10 @@ static void handleCommand(char* line) {
             }
         }
     } else if (!strcmp(cmd, "OFF") || !strcmp(cmd, "STOP")) {
+        const bool wasOn = bridge.isRunning();
         bridge.stop();
         reply(true, "OFF");
+        cmdChanged = wasOn;
     } else if (!strcmp(cmd, "MODE") && arg) {
         if (!strcmp(arg, "SQ")) reply(bridge.setMode(HBMode::Square), "MODE", true);
         else if (!strcmp(arg, "SPWM")) reply(bridge.setMode(HBMode::Spwm), "MODE", true);
@@ -259,9 +306,24 @@ static void handleCommand(char* line) {
         if (bridge.isRunning()) { reply(false, "CAL needs bridge OFF"); }
         else Serial.printf("OK CAL I0:%.1f mV\n", sense.calibrateZero());
     } else if (!strcmp(cmd, "CLR")) {
+        const bool hadFault = fault != Fault::None;
         fault = Fault::None;
         lastMsg[0] = '\0';
         reply(true, "CLR");
+        cmdChanged = hadFault;
+    } else if (!strcmp(cmd, "REC")) {
+        if (arg && !strcmp(arg, "ON")) {
+            char* ms = strtok(nullptr, " \t");
+            rec.start(ms ? (uint32_t)atol(ms) : REC_DEFAULT_MS);
+            Serial.println("OK REC starting");
+        } else if (arg && !strcmp(arg, "OFF")) {
+            logRow("REC OFF");
+            rec.stop();
+        } else {
+            Serial.printf("REC:%d FILE:%s ROWS:%lu DROPPED:%lu PERIOD:%lu ms\n", rec.isRecording(),
+                          rec.isRecording() ? rec.fileName() : "-", (unsigned long)rec.rows(),
+                          (unsigned long)rec.dropped(), (unsigned long)rec.periodMs());
+        }
     } else if (!strcmp(cmd, "TEL")) {
         if (arg && !strcmp(arg, "OFF")) telMs = 0;
         else if (arg) telMs = (uint32_t)atol(arg);
@@ -280,6 +342,7 @@ static void handleCommand(char* line) {
     } else {
         Serial.println("ERR unknown command, try HELP");
     }
+    if (cmdChanged) logRow(orig);
     refreshLed();
     publishStatus();
 }
@@ -315,6 +378,20 @@ static void pollTouchCommands() {
     }
 }
 
+static void pollRecorder() {
+    char m[64];
+    bool err = false;
+    if (!rec.takeMessage(m, sizeof(m), err)) return;
+    Serial.println(m);
+    if (err) setMsg(m + 4);   // without "ERR "
+    else if (rec.isRecording()) {
+        char ev[40];
+        snprintf(ev, sizeof(ev), "REC ON FW %s", FW_VERSION);
+        logRow(ev);
+    }
+    publishStatus();
+}
+
 static void checkProtection() {
     if (!bridge.isRunning()) return;
     if (sense.hasNewCurrent()) {
@@ -338,6 +415,7 @@ void setup() {
 
     sense.calibrateZero();
     displayOk = display.begin();
+    if (!rec.begin()) Serial.println("WARN: recorder task failed");
     Serial.println("\nDC-AC H-bridge controller, bridge OFF. Type HELP.");
     printVersion();
     if (!displayOk) Serial.println("WARN: LCD init failed, running without it");
@@ -349,7 +427,11 @@ void loop() {
     pollSerial();
     pollTouchCommands();
     const bool window = sense.update();
-    if (window) publishStatus();
+    if (window) {
+        if (rec.due(millis())) logRow(nullptr);
+        publishStatus();
+    }
+    pollRecorder();
     checkProtection();
     if (window && bridge.isRunning() && sense.getVin() > vinMaxV) trip(Fault::OverVoltage);
     bridge.update();

@@ -482,6 +482,9 @@ void StatusDisplay::_onTap(uint8_t zone, const StatusSnapshot& s, uint32_t now) 
                 _armMs = now ? now : 1;
             }
             break;
+        case Z_REC:
+            if (!s.recBusy) _post(s.recording ? "REC OFF" : "REC ON");
+            break;
         case Z_MINUS: _step(s, -1, false); break;
         case Z_PLUS:  _step(s, +1, false); break;
         default:
@@ -611,6 +614,9 @@ void StatusDisplay::_drawHeader(const StatusSnapshot& s, bool faulted, bool port
     const char* label = faulted ? "FAULT" : (s.running ? (portrait ? "ON" : "OUTPUT ON") : "OFF");
     text(F_BOLD, C_TEXT, px + pw / 2, 18, label, A_CENTER);
     if (s.running) _addZone(px - 8, 0, pw + 12, 28, Z_PILL);
+
+    // recording: blinking red dot next to the state, on every page
+    if (s.recording && (millis() / 500) % 2 == 0) g->fillCircle(px - 8, 13, 4, C_STOP);
 }
 
 void StatusDisplay::_drawWave(const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h) {
@@ -677,6 +683,28 @@ void StatusDisplay::_drawRunButton(const StatusSnapshot& s, bool faulted, int16_
     _addZone(x, y, w, h, Z_RUN);
 }
 
+void StatusDisplay::_drawRecButton(const StatusSnapshot& s, int16_t x, int16_t y, int16_t w,
+                                   int16_t h, uint32_t now) {
+    Arduino_Canvas* g = s_canvas;
+    char buf[20];
+    const int16_t cy = y + h / 2;
+    if (s.recBusy) {
+        g->fillRoundRect(x, y, w, h, 8, C_ARM);
+        text(F_BOLD, C_TEXT, x + w / 2, cy + 6, "SD ...", A_CENTER);
+    } else if (s.recording) {
+        g->fillRoundRect(x, y, w, h, 8, C_FAULT);
+        if ((now / 500) % 2 == 0) g->fillCircle(x + 14, cy, 6, C_TEXT);
+        snprintf(buf, sizeof(buf), "%02lu:%02lu", (unsigned long)(s.recSec / 60), (unsigned long)(s.recSec % 60));
+        text(F_BOLD, C_TEXT, x + w / 2 + 8, cy + 6, buf, A_CENTER);
+    } else {
+        g->fillRoundRect(x, y, w, h, 8, C_PANEL);
+        g->fillCircle(x + 14, cy, 6, C_STOP);
+        text(F_BOLD, C_TEXT, x + w / 2 + 8, cy + 6, "REC", A_CENTER);
+    }
+    if (_isPressed(Z_REC)) g->drawRoundRect(x, y, w, h, 8, C_TEXT);
+    _addZone(x, y, w, h, Z_REC);
+}
+
 void StatusDisplay::_drawStatus(const StatusSnapshot& s, bool faulted, bool portrait, uint32_t now) {
     Arduino_Canvas* g = s_canvas;
     char buf[40], a[20], b[20];
@@ -723,12 +751,11 @@ void StatusDisplay::_drawStatus(const StatusSnapshot& s, bool faulted, bool port
         text(F_SMALL, C_DIM, 6, 171, buf);
 
         _drawRunButton(s, faulted, 214, 32, 102, 72, now);
+        _drawRecButton(s, 214, 110, 102, 30, now);
         snprintf(buf, sizeof(buf), "DT %lu ns", (unsigned long)s.deadTimeNs);
-        text(F_SMALL, C_DIM, 216, 124, buf);
+        text(F_SMALL, C_DIM, 216, 154, buf);
         snprintf(buf, sizeof(buf), "ILIM %.1f A", s.ilimA);
-        text(F_SMALL, C_DIM, 216, 144, buf);
-        snprintf(buf, sizeof(buf), "VMAX %.0f V", s.vmaxV);
-        text(F_SMALL, C_DIM, 216, 164, buf);
+        text(F_SMALL, C_DIM, 216, 170, buf);
     } else {
         // 172 x 320
         text(F_SMALL, C_DIM, 6, 140, "VIN");
@@ -741,10 +768,9 @@ void StatusDisplay::_drawStatus(const StatusSnapshot& s, bool faulted, bool port
         text(F_SMALL, C_DIM, 6, 188, buf);
         snprintf(buf, sizeof(buf), "Ipk %.2f A  Iav %.2f", s.iPk, s.iAvg);
         text(F_SMALL, C_DIM, 6, 208, buf);
-        snprintf(buf, sizeof(buf), "DT %lu ns  ILIM %.1f A", (unsigned long)s.deadTimeNs, s.ilimA);
-        text(F_SMALL, C_DIM, 6, 228, buf);
 
-        _drawRunButton(s, faulted, 6, 240, 160, 74, now);
+        _drawRecButton(s, 6, 214, 160, 28, now);
+        _drawRunButton(s, faulted, 6, 248, 160, 68, now);
     }
 }
 

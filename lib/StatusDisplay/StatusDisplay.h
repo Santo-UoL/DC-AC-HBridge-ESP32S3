@@ -59,6 +59,9 @@ struct StatusSnapshot {
     float    iAvg, iRms, iPk;
     float    ilimA, vmaxV;
     const char* fault;   // "NONE" when healthy; must point to a string literal
+    bool     recording;  // SD card recording
+    bool     recBusy;    // REC start/stop in progress
+    uint32_t recSec;     // seconds since recording started
     char     msg[32];    // last error from the command handler
     uint32_t msgMs;      // millis() when msg was set
 };
@@ -93,7 +96,7 @@ public:
 
 private:
     // Touch targets, registered while drawing and hit-tested on touch.
-    enum Zone : uint8_t { Z_NONE, Z_TAB_STATUS, Z_TAB_SET, Z_PILL, Z_RUN, Z_MINUS, Z_PLUS, Z_ROW0 };
+    enum Zone : uint8_t { Z_NONE, Z_TAB_STATUS, Z_TAB_SET, Z_PILL, Z_RUN, Z_REC, Z_MINUS, Z_PLUS, Z_ROW0 };
     struct Rect { int16_t x, y, w, h; uint8_t id; };
     static const uint8_t SET_ROWS = 7;
 
@@ -123,6 +126,8 @@ private:
     void _drawWave(const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h);
     void _drawRunButton(const StatusSnapshot& s, bool faulted, int16_t x, int16_t y,
                         int16_t w, int16_t h, uint32_t now);
+    void _drawRecButton(const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h,
+                        uint32_t now);
     void _drawStepButton(bool plus, const StatusSnapshot& s, int16_t x, int16_t y, int16_t w, int16_t h);
     void _drawBanner(const StatusSnapshot& s, bool faulted, uint32_t now);
 
