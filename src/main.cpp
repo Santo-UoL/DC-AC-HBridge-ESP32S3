@@ -11,7 +11,7 @@
 #include "StatusDisplay.h"
 #include "SdLogger.h"
 
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.5.1"
 
 #define DEFAULT_ILIM_A      3.0f    // software trip, |I| (INA240 range is about +-4 A)
 #define DEFAULT_VIN_MAX_V   16.0f   // ADC tops out near 17 V
@@ -72,10 +72,13 @@ static void loadSettings() {
     p.end();
 }
 
-// Flash writes stall the cache, which would delay the SPWM interrupt, so
-// settings are only written while the bridge is off.
+// Flash writes stall the cache for a moment. The square wave is pure MCPWM
+// hardware and does not care, so settings are saved while it runs too. The
+// SPWM sine is stepped by an interrupt that is not IRAM-safe and would
+// freeze, so in SPWM the write waits until the bridge is off.
 static void saveSettingsIfDue() {
-    if (!settingsDirty || bridge.isRunning() || millis() - settingsChangedMs < SETTINGS_SAVE_MS) return;
+    if (!settingsDirty || millis() - settingsChangedMs < SETTINGS_SAVE_MS) return;
+    if (bridge.isRunning() && bridge.getMode() == HBMode::Spwm) return;
     Preferences p;
     if (p.begin("cfg", false)) {
         p.putUChar("mode", bridge.getMode() == HBMode::Spwm ? 1 : 0);
@@ -203,7 +206,8 @@ static void printHelp() {
         "  TEL <ms> | TEL OFF  telemetry period\n"
         "  REC ON [ms] | REC OFF | REC   record to the SD card (/LOG_nnnn.CSV, every 200 ms)\n"
         "  ROT <0..3>          LCD orientation (or swipe on the screen)\n"
-        "  STAT | VER | HELP   settings are saved automatically while the bridge is off");
+        "  TDBG ON | OFF       log every touch press/release\n"
+        "  STAT | VER | HELP   settings are saved automatically (SPWM: once the bridge is off)");
 }
 
 static void printVersion() {
@@ -328,6 +332,9 @@ static void handleCommand(char* line) {
         if (arg && !strcmp(arg, "OFF")) telMs = 0;
         else if (arg) telMs = (uint32_t)atol(arg);
         reply(true, "TEL");
+    } else if (!strcmp(cmd, "TDBG") && arg) {
+        display.setTouchDebug(!strcmp(arg, "ON") || !strcmp(arg, "1"));
+        reply(true, "TDBG");
     } else if (!strcmp(cmd, "ROT") && arg) {
         const int r = atoi(arg);
         const bool ok = displayOk && r >= 0 && r <= 3 && isdigit((unsigned char)arg[0]);

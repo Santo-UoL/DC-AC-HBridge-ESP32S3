@@ -331,8 +331,8 @@ void StatusDisplay::_taskEntry(void* arg) {
         }
 
         // An NVS write stalls the flash cache, which would delay the SPWM
-        // interrupt, so the new orientation is only stored with the bridge off.
-        if (self->_saveRotation && !s.running) {
+        // interrupt, so in SPWM the orientation waits until the bridge is off.
+        if (self->_saveRotation && !(s.running && s.spwm)) {
             Preferences prefs;
             if (prefs.begin(kPrefsNs, false)) {
                 prefs.putUChar(kPrefsRot, self->_rotation);
@@ -357,8 +357,13 @@ bool StatusDisplay::_readTouch(int16_t& px, int16_t& py, uint8_t& count) {
     if (Wire.requestFrom((uint8_t)TP_I2C_ADDR, (uint8_t)sizeof(d)) != sizeof(d)) return false;
     Wire.readBytes(d, sizeof(d));
 
+    // FocalTech-style report: d[1] = points, d[2] bits 7:6 = event of the
+    // first point (0 down, 1 lift-up, 2 contact, 3 none). After the finger
+    // lifts the chip may keep returning one point with the lift-up event,
+    // so that counts as no touch.
     count = d[1];
-    if (count == 0 || count > 5) { count = 0; return true; }
+    _lastEvent = d[2] >> 6;
+    if (count == 0 || count > 5 || _lastEvent == 1 || _lastEvent == 3) { count = 0; return true; }
     const int16_t rx = (int16_t)(((d[2] & 0x0F) << 8) | d[3]);
     const int16_t ry = (int16_t)(((d[4] & 0x0F) << 8) | d[5]);
     px = (LCD_PANEL_W - 1) - rx;   // the touch X axis runs opposite to the panel
@@ -385,6 +390,7 @@ bool StatusDisplay::_pollTouch(uint32_t now, const StatusSnapshot& s) {
     // While a finger is down the chip is read every tick, so a held button
     // keeps repeating and the lift is seen as soon as the count drops to 0.
     if (s_tpInt || _down) {
+        if (s_tpInt && _down) _intCount++;
         s_tpInt = false;
         int16_t px = 0, py = 0;
         uint8_t n = 0;
@@ -394,11 +400,14 @@ bool StatusDisplay::_pollTouch(uint32_t now, const StatusSnapshot& s) {
                 _toScreen(px, py, x, y);
                 if (!_down) {
                     _down = true;
+                    _intCount = 0;
                     _moved = false;
                     _repeats = 0;
                     _startX = x; _startY = y;
                     _downMs = now;
                     _pressZone = _hit(x, y);
+                    if (_debug) Serial.printf("TOUCH DOWN x:%d y:%d raw:%d,%d zone:%u page:%u row:%u\n",
+                                              x, y, px, py, _pressZone, _page, _selRow);
                     if (_pressZone == Z_MINUS || _pressZone == Z_PLUS) {
                         _editVal = paramValue(s, _rowParam(s.spwm, _selRow));
                     }
@@ -437,6 +446,9 @@ void StatusDisplay::_release(uint32_t now, const StatusSnapshot& s) {
     _down = false;
     const int16_t dx = _lastX - _startX;
     const int16_t dy = _lastY - _startY;
+    if (_debug) Serial.printf("TOUCH UP dx:%d dy:%d held:%lums moved:%d repeats:%u zone:%u ev:%u ints:%u\n",
+                              dx, dy, (unsigned long)(_seenMs - _downMs), _moved, _repeats, _pressZone,
+                              _lastEvent, _intCount);
 
     // A long straight stroke picks the orientation: left/right = landscape,
     // up/down = portrait. From the other orientation it turns a quarter turn

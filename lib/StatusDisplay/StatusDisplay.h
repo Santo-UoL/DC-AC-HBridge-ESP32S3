@@ -36,7 +36,7 @@
 #define SWIPE_MAX_MS       1500
 #define TAP_SLOP_PX        18      // more travel than this is not a tap
 #define TOUCH_RELEASE_MS   150     // no touch report for this long = finger lifted
-#define TOUCH_MAX_HOLD_MS  15000   // safety: a hold never lasts longer than this
+#define TOUCH_MAX_HOLD_MS  8000    // safety: a hold never lasts longer than this
 #define HOLD_DELAY_MS      450     // -/+ held this long starts repeating
 #define HOLD_REPEAT_MS     110
 #define HOLD_FAST_MS       2000    // after this the step grows x10 (x5 for some)
@@ -85,6 +85,7 @@ public:
     void    setRotation(uint8_t r);          // 0..3, applied by the task
     uint8_t getRotation() const { return _rotation; }
     bool    hasTouch() const    { return _touchOk; }
+    void    setTouchDebug(bool on) { _debug = on; }   // log every press/release on Serial
 
     // Last swipe seen by the task, for logging from loop(). Clears it.
     SwipeEvent takeSwipe();
@@ -136,6 +137,7 @@ private:
     QueueHandle_t _cmdQ = nullptr;
     bool _ready = false;
     bool _touchOk = false;
+    volatile bool _debug = false;
 
     volatile uint8_t _rotation = LCD_DEFAULT_ROTATION;
     volatile int8_t  _requestedRotation = -1;
@@ -155,6 +157,8 @@ private:
 
     // touch tracking (display task only), screen coordinates
     bool     _down = false;
+    uint8_t  _lastEvent = 0;
+    uint16_t _intCount = 0;
     bool     _moved = false;
     uint8_t  _pressZone = Z_NONE;
     uint16_t _repeats = 0;

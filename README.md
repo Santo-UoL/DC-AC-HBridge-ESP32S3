@@ -48,8 +48,10 @@ All sense inputs are ADC1, so they still work with WiFi on.
 
 Dead time (`DT`, default 300 ns) is inserted by MCPWM on both edges of each leg.
 
-Settings (mode, both frequencies, duty, FC, M, RAMP, DT, ILIM, VMAX) are saved to NVS about 1.5 s
-after the last change, but only while the bridge is OFF (a flash write would delay the SPWM interrupt).
+Settings (mode, both frequencies, duty, FC, M, RAMP, DT, ILIM, VMAX) and the screen orientation are
+saved to NVS about 1.5 s after the last change, so the board comes back with the last values. In SQ mode
+this also happens while the output runs (the square wave is pure MCPWM hardware); in SPWM the write waits
+until the bridge is OFF, because a flash write would freeze the sine interrupt for a moment.
 The bridge always boots OFF.
 
 ## Serial commands (115200, USB CDC)
@@ -73,6 +75,7 @@ The bridge always boots OFF.
 | `TEL <ms>` / `TEL OFF` | telemetry period (default 200 ms) |
 | `REC ON [ms]` / `REC OFF` / `REC` | record to the SD card (default one row per 200 ms), stop, status |
 | `ROT <0..3>` | LCD orientation (same as swiping) |
+| `TDBG ON` / `TDBG OFF` | log every touch press/release (position, zone, hold time) |
 | `STAT`, `VER`, `HELP` | |
 
 Telemetry line:
@@ -132,8 +135,7 @@ so limits and errors are the same; an error shows as a red line at the top for a
 
 **Orientation:** swipe across the screen. Left/right gives landscape, up/down gives portrait: from the
 other orientation the picture turns a quarter turn in the swipe direction, and swiping the same way
-again flips it 180 degrees. `ROT 0..3` does the same from serial. Kept in NVS, written only while the
-bridge is OFF.
+again flips it 180 degrees. `ROT 0..3` does the same from serial. Kept in NVS like the settings.
 
 Pins (on the Waveshare board, not the PCB): LCD SCK 38, MOSI 39, CS 21, DC 45, RST 40, backlight 46;
 touch AXS5106L on I2C 0x63, SDA 42, SCL 41, RST 47, INT 48.
