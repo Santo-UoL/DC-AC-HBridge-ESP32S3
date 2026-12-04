@@ -62,6 +62,7 @@ Dead time (`DT`, default 300 ns) is inserted by MCPWM on both edges of each leg.
 | `CAL` | re-measure the 0 A offset (bridge off) |
 | `CLR` | clear a fault |
 | `TEL <ms>` / `TEL OFF` | telemetry period (default 200 ms) |
+| `ROT <0..3>` | LCD orientation (same as swiping) |
 | `STAT`, `VER`, `HELP` | |
 
 Telemetry line:
@@ -83,6 +84,22 @@ Changing `MODE`, `FC`, `DT`, or `F` in SQ mode while running restarts the bridge
 - **Protection is software only.** Overcurrent is checked on 4 kHz samples and needs two in a row over
   `ILIM`; it will not save the FETs from a hard short. The INA240 output saturates at about +3.6 A / −4.1 A.
 - J4.4 ties the Waveshare 3V3 to the PCB 3V3 rail. With USB plugged in as well, both regulators drive that rail.
-- The LCD and touch are not used yet.
+## LCD status screen
+
+The on-board 1.47" LCD (JD9853, 172×320) shows, refreshed every 200 ms:
+
+- header: **RUN** (green) / **OFF** (grey) / **FAULT** (red), mode and frequency
+- large: VIN and I RMS
+- VA, VB, I peak, I average, modulation index and carrier (SPWM), dead time, ILIM
+- footer: the fault reason (clear with `CLR`) or VMAX
+
+**Orientation:** swipe right on the screen to turn the picture a quarter turn, swipe left to turn it back
+(landscape and portrait layouts), or send `ROT 0..3`. The choice is kept in NVS across reboots; it is
+written only while the bridge is OFF, because a flash write would delay the SPWM interrupt.
+
+Pins (on the Waveshare board, not the PCB): LCD SCK 38, MOSI 39, CS 21, DC 45, RST 40, backlight 46;
+touch AXS5106L on I2C 0x63, SDA 42, SCL 41, RST 47, INT 48.
+The screen and touch run in their own task on core 0, so they never block `loop()`.
+`VER` reports `LCD:OK ROT:n TOUCH:OK`; every swipe is logged as `SWIPE:LEFT|RIGHT ROT:n`.
 
 Not yet tested on hardware.

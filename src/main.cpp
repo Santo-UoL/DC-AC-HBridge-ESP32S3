@@ -7,8 +7,9 @@
 #include "HBridge.h"
 #include "PowerSense.h"
 #include "StatusLed.h"
+#include "StatusDisplay.h"
 
-#define FW_VERSION "0.1.0"
+#define FW_VERSION "0.3.0"
 
 #define DEFAULT_ILIM_A      3.0f    // software trip, |I| (INA240 range is about +-4 A)
 #define DEFAULT_VIN_MAX_V   16.0f   // ADC tops out near 17 V
@@ -18,6 +19,8 @@
 HBridge bridge;
 PowerSense sense;
 StatusLed led;
+StatusDisplay display;
+static bool displayOk = false;
 
 enum class Fault : uint8_t { None, OverCurrent, OverVoltage, StartFailed };
 static Fault fault = Fault::None;
@@ -38,6 +41,28 @@ static const char* faultName(Fault f) {
     }
 }
 
+static void publishStatus() {
+    if (!displayOk) return;
+    StatusSnapshot s;
+    s.running = bridge.isRunning();
+    s.spwm = bridge.getMode() == HBMode::Spwm;
+    s.freqHz = bridge.getFrequency();
+    s.carrierHz = bridge.getCarrier();
+    s.modActual = bridge.getModActual();
+    s.modTarget = bridge.getModTarget();
+    s.deadTimeNs = bridge.getDeadTimeNs();
+    s.vin = sense.getVin();
+    s.va = sense.getVa();
+    s.vb = sense.getVb();
+    s.iAvg = sense.getIavg();
+    s.iRms = sense.getIrms();
+    s.iPk = sense.getIpeak();
+    s.ilimA = ilimA;
+    s.vmaxV = vinMaxV;
+    s.fault = faultName(fault);
+    display.publish(s);
+}
+
 static void refreshLed() {
     if (fault != Fault::None) led.set(LedPattern::Fault);
     else if (bridge.isRunning()) led.set(LedPattern::Running);
@@ -49,6 +74,7 @@ static void trip(Fault f) {
     fault = f;
     refreshLed();
     Serial.printf("FAULT:%s VIN:%.2f I:%.3f\n", faultName(f), sense.getVin(), sense.getLastCurrent());
+    publishStatus();
 }
 
 static void printTelemetry() {
@@ -75,6 +101,7 @@ static void printHelp() {
         "  CAL                 measure the 0 A current offset (bridge off, no load current)\n"
         "  CLR                 clear a fault\n"
         "  TEL <ms> | TEL OFF  telemetry period\n"
+        "  ROT <0..3>          LCD orientation (or swipe left/right on the screen)\n"
         "  STAT | VER | HELP");
 }
 
@@ -85,6 +112,8 @@ static void printVersion() {
     Serial.printf("MCPWM RES:%lu Hz PERIOD:%lu ticks DT:%lu ticks I0:%.1f mV\n",
                   (unsigned long)bridge.getResolutionHz(), (unsigned long)bridge.getPeriodTicks(),
                   (unsigned long)bridge.getDeadTimeTicks(), sense.getZeroMv());
+    Serial.printf("LCD:%s ROT:%u TOUCH:%s\n", displayOk ? "OK" : "FAIL",
+                  display.getRotation(), display.hasTouch() ? "OK" : "NONE");
 }
 
 static void reply(bool ok, const char* what) {
@@ -144,6 +173,11 @@ static void handleCommand(char* line) {
         if (arg && !strcmp(arg, "OFF")) telMs = 0;
         else if (arg) telMs = (uint32_t)atol(arg);
         reply(true, "TEL");
+    } else if (!strcmp(cmd, "ROT") && arg) {
+        const int r = atoi(arg);
+        const bool ok = displayOk && r >= 0 && r <= 3 && isdigit((unsigned char)arg[0]);
+        if (ok) display.setRotation((uint8_t)r);
+        reply(ok, "ROT");
     } else if (!strcmp(cmd, "STAT")) {
         printTelemetry();
     } else if (!strcmp(cmd, "VER")) {
@@ -154,6 +188,7 @@ static void handleCommand(char* line) {
         reply(false, "unknown command, try HELP");
     }
     refreshLed();
+    publishStatus();
 }
 
 static void pollSerial() {
@@ -192,18 +227,29 @@ void setup() {
     while (!Serial && millis() - t0 < 1500) delay(10);
 
     sense.calibrateZero();
+    displayOk = display.begin();
     Serial.println("\nDC-AC H-bridge controller, bridge OFF. Type HELP.");
     printVersion();
+    if (!displayOk) Serial.println("WARN: LCD init failed, running without it");
     refreshLed();
+    publishStatus();
 }
 
 void loop() {
     pollSerial();
     const bool window = sense.update();
+    if (window) publishStatus();
     checkProtection();
     if (window && bridge.isRunning() && sense.getVin() > vinMaxV) trip(Fault::OverVoltage);
     bridge.update();
     led.update();
+
+    if (displayOk) {
+        const SwipeEvent sw = display.takeSwipe();
+        if (sw != SwipeEvent::None) {
+            Serial.printf("SWIPE:%s ROT:%u\n", sw == SwipeEvent::Right ? "RIGHT" : "LEFT", display.getRotation());
+        }
+    }
 
     if (telMs && millis() - lastTelMs >= telMs) {
         lastTelMs = millis();
