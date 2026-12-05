@@ -1,4 +1,4 @@
-# DC-AC H-Bridge GUI (Windows, BLE or USB serial)
+﻿# DC-AC H-Bridge GUI (Windows, BLE or USB serial)
 
 WinForms desktop app that drives the DC-AC H-bridge firmware over BLE (Nordic UART Service,
 device name `DCAC-HBridge`) or over the board's USB serial console (115200). Both links carry the
@@ -31,7 +31,7 @@ PC it is installed on needs no .NET runtime. Windows 10 2004 or later (x64) is r
   and desktop shortcuts, and offers to start the GUI at the end.
 - Running a newer MSI, or the same version rebuilt, replaces the installed copy. Uninstall from
   Settings > Apps; settings (`%LOCALAPPDATA%\DcAcGui`) and logs are kept.
-- `msiexec /i DcAcGui-0.1.0-x64.msi INSTALLDESKTOPSHORTCUT=0` skips the desktop shortcut;
+- `msiexec /i DcAcGui-0.2.0-x64.msi INSTALLDESKTOPSHORTCUT=0` skips the desktop shortcut;
   `/qb` installs with a progress bar only.
 - The version comes from `<Version>` in `DcAcGui.csproj`: raise it there before building a release.
 - **Updates:** at every start the GUI asks the GitHub releases of this repository for a newer GUI
