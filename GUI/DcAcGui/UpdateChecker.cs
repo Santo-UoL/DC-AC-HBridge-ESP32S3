@@ -16,7 +16,7 @@ public sealed record UpdateInfo(Version Version, string PageUrl, string MsiName,
 /// </summary>
 public static class UpdateChecker
 {
-    public const string Repo = "SantoKantor/DC-AC-HBridge-ESP32S3";
+    public const string Repo = "Santo-UoL/DC-AC-HBridge-ESP32S3";
     public const string ReleasesPage = "https://github.com/" + Repo + "/releases";
     const string TagPrefix = "gui-v";
 
