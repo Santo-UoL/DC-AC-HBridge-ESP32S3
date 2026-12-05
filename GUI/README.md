@@ -34,6 +34,14 @@ PC it is installed on needs no .NET runtime. Windows 10 2004 or later (x64) is r
 - `msiexec /i DcAcGui-0.1.0-x64.msi INSTALLDESKTOPSHORTCUT=0` skips the desktop shortcut;
   `/qb` installs with a progress bar only.
 - The version comes from `<Version>` in `DcAcGui.csproj`: raise it there before building a release.
+- **Updates:** at every start the GUI asks the GitHub releases of this repository for a newer GUI
+  (releases tagged `gui-vX.Y.Z`, not draft or pre-release, with an `.msi` asset; firmware releases are
+  ignored). If one is newer than its own `<Version>`, it offers to update: Update now downloads the MSI to
+  `%TEMP%\DcAcGui-update`, checks it against the SHA-256 GitHub lists for it, closes the GUI (asking to
+  stop the output first, as Close always does) and starts the installer. "Don't remind me about X" skips
+  that version at start; **Updates** on the Home ribbon checks by hand. Offline it stays quiet.
+  To publish an update: raise `<Version>`, run `build.ps1`, and create a release tagged `gui-v<version>`
+  with the MSI attached. The repository must stay public for this to work without a sign-in.
 - The MSI is not code-signed, so SmartScreen may warn "Windows protected your PC" on another PC
   (More info > Run anyway).
 

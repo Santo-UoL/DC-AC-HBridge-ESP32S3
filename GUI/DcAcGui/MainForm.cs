@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 
 namespace DcAcGui;
 
@@ -127,6 +129,8 @@ public sealed class MainForm : Form
         _tick.Start();
         if (Arg("--connect"))
             Shown += async (_, _) => await ConnectToggleAsync();
+        // Look for a newer GUI on GitHub once the window is up (quiet if offline).
+        Shown += async (_, _) => { await Task.Delay(1500); await CheckForUpdateAsync(manual: false); };
         UpdateEnabled();
         ShowState();
     }
@@ -269,6 +273,13 @@ public sealed class MainForm : Form
         _tip.SetToolTip(cmbSpan, "Visible time window of both charts (10 min of history is kept).");
         _tip.SetToolTip(btnClearCharts, "Clear the chart history.");
         RibbonBar.AddGroup(home, "Charts", RibbonBar.Stack(90, spanLabel, cmbSpan), btnClearCharts);
+
+        var btnUpdate = RibbonButton("Updates", '');
+        btnUpdate.Click += async (_, _) => await CheckForUpdateAsync(manual: true);
+        _tip.SetToolTip(btnUpdate, $"This is DC-AC GUI {UpdateChecker.Show(UpdateChecker.Current)}.\n" +
+            "Checks the GitHub releases for a newer GUI and offers to install it.\n" +
+            "The check also runs by itself at every start (quiet when offline).");
+        RibbonBar.AddGroup(home, "App", btnUpdate);
 
         // ---- SD Card: the board's log files
         btnSdRefresh = RibbonButton("Refresh", '\uE72C');
@@ -1109,7 +1120,7 @@ public sealed class MainForm : Form
         {
             var r = MessageBox.Show(this, RunQuestion("closing"), "Close",
                 MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-            if (r == DialogResult.Cancel) { e.Cancel = true; return; }
+            if (r == DialogResult.Cancel) { e.Cancel = true; CancelInstall(); return; }
             if (r == DialogResult.Yes)
             {
                 // Send OFF without blocking the UI thread, then close for real.
@@ -1134,9 +1145,125 @@ public sealed class MainForm : Form
         if (!await SendOffConfirmedAsync() &&
             MessageBox.Show(this, "The board did not confirm OFF within 2 s. Close anyway?", "Close",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        {
+            CancelInstall();
             return;
+        }
         _forceClose = true;
         Close();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        if (_installerPath is not { } msi) return;
+        // The MSI replaces this copy; Restart Manager waits for this process to finish exiting.
+        try { Process.Start(new ProcessStartInfo("msiexec.exe", $"/i \"{msi}\"") { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not start the installer:\n{msi}\n\n{ex.Message}", "DC-AC GUI update",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    // ------------------------------------------------------------- updates
+
+    string? _installerPath;   // a downloaded update, started once the window has closed
+    bool _updateBusy;
+
+    void CancelInstall()
+    {
+        if (_installerPath == null) return;
+        Log($"[*] Update not installed; the installer stays in {_installerPath}.");
+        _installerPath = null;
+    }
+
+    /// <summary>
+    /// Looks for a newer GUI on GitHub. At start it says nothing when there is none, when the
+    /// PC is offline, or when that version was skipped; from the ribbon it always answers.
+    /// </summary>
+    async Task CheckForUpdateAsync(bool manual)
+    {
+        if (_updateBusy || _closing) return;
+        _updateBusy = true;
+        try
+        {
+            UpdateInfo? u;
+            try { u = await UpdateChecker.FindNewerAsync(); }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException
+                                          or JsonException or KeyNotFoundException)
+            {
+                Log("[*] Update check failed: " + ex.Message);
+                if (manual && !IsDisposed)
+                    MessageBox.Show(this, "Could not check for updates: " + ex.Message, "Updates",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (IsDisposed || _closing) return;
+            string have = UpdateChecker.Show(UpdateChecker.Current);
+            if (u == null)
+            {
+                if (manual)
+                    MessageBox.Show(this, $"DC-AC GUI {have} is the latest version.", "Updates",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string ver = UpdateChecker.Show(u.Version);
+            Log($"[*] DC-AC GUI {ver} is available (this is {have}).");
+            if (!manual && _settings.SkippedUpdate == ver) return;
+            if (AskUpdate(u, manual)) await DownloadAndInstallAsync(u);
+        }
+        finally { _updateBusy = false; }
+    }
+
+    bool AskUpdate(UpdateInfo u, bool manual)
+    {
+        string ver = UpdateChecker.Show(u.Version);
+        var update = new TaskDialogButton("Update now");
+        var later = new TaskDialogButton("Later");
+        string notes = u.Notes.Length > 1500 ? u.Notes[..1500] + " ..." : u.Notes;
+        var page = new TaskDialogPage
+        {
+            Caption = "DC-AC GUI update",
+            Heading = $"DC-AC GUI {ver} is available",
+            Text = $"You have {UpdateChecker.Show(UpdateChecker.Current)}. Update now downloads the installer " +
+                   $"({u.Size / 1e6:0.0} MB), closes this window and starts the installer. " +
+                   "If the output may be on, you are asked to stop it first.",
+            Icon = TaskDialogIcon.Information,
+            Buttons = { update, later },
+            DefaultButton = update,
+            Verification = manual ? null : new TaskDialogVerificationCheckBox($"Don't remind me about {ver}"),
+            Expander = string.IsNullOrWhiteSpace(notes) ? null
+                : new TaskDialogExpander(notes) { CollapsedButtonText = "What's new", ExpandedButtonText = "Hide" },
+            Footnote = new TaskDialogFootnote(u.PageUrl),
+        };
+        var r = TaskDialog.ShowDialog(this, page);
+        if (page.Verification?.Checked == true) { _settings.SkippedUpdate = ver; _settings.Save(); }
+        return r == update;
+    }
+
+    async Task DownloadAndInstallAsync(UpdateInfo u)
+    {
+        string ver = UpdateChecker.Show(u.Version);
+        var progress = new Progress<double>(p =>
+        {
+            if (IsDisposed) return;
+            stStatus.Text = $"Downloading DC-AC GUI {ver}: {p:P0}";
+            stStatus.ForeColor = CInk;
+        });
+        string path;
+        try { path = await UpdateChecker.DownloadAsync(u, progress, CancellationToken.None); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException
+                                      or InvalidDataException or UnauthorizedAccessException)
+        {
+            if (!IsDisposed) ShowError("Update download failed", ex);
+            return;
+        }
+        if (IsDisposed || _closing) return;
+        stStatus.Text = $"DC-AC GUI {ver} downloaded{(u.Sha256 != null ? " (SHA-256 checked)" : "")}; closing to install.";
+        Log($"[*] Update saved to {path}; closing to install.");
+        _installerPath = path;
+        Close();   // asks to stop the output first; the installer starts in OnFormClosed
     }
 
     /// <summary>One numeric setting: follows the telemetry until the user edits it.</summary>

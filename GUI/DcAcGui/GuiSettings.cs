@@ -20,6 +20,7 @@ public sealed class GuiSettings
     public string? SerialPort { get; set; }      // COM port connected last over USB
     public bool AutoReconnect { get; set; } = true;   // reconnect by itself when the link drops
     public string? SdFolder { get; set; }        // where SD card downloads go (default Documents\DcAcGui\SD)
+    public string? SkippedUpdate { get; set; }   // "don't remind me" for this GUI version at start
 
     public static GuiSettings Load()
     {
