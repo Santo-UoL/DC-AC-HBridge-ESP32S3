@@ -1,4 +1,4 @@
-﻿# DC-AC H-Bridge GUI (Windows, BLE or USB serial)
+# DC-AC H-Bridge GUI (Windows, BLE or USB serial)
 
 WinForms desktop app that drives the DC-AC H-bridge firmware over BLE (Nordic UART Service,
 device name `DCAC-HBridge`) or over the board's USB serial console (115200). Both links carry the
