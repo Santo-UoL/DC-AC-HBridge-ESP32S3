@@ -13,6 +13,8 @@
     <RootNamespace>DcAcGui</RootNamespace>
     <Version>0.1.0</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- The GUI is English only: leave out the 13 translated WinForms resource folders. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>

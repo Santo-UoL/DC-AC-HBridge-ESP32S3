@@ -17,6 +17,26 @@ dotnet build GUI\DcAcGui\DcAcGui.csproj -c Release
 GUI\DcAcGui\bin\Release\net10.0-windows10.0.19041.0\DcAcGui.exe
 ```
 
+### Installer (MSI)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File GUI\Installer\build.ps1
+```
+
+This builds `GUI\Installer\out\DcAcGui-<version>-x64.msi` (about 42 MB). It needs only the .NET 10 SDK:
+WiX Toolset v5 is restored from NuGet on the first build. The app is published self-contained, so the
+PC it is installed on needs no .NET runtime. Windows 10 2004 or later (x64) is required for BLE.
+
+- Installs for all users into `C:\Program Files\DC-AC GUI` (asks for admin rights once), with Start menu
+  and desktop shortcuts, and offers to start the GUI at the end.
+- Running a newer MSI, or the same version rebuilt, replaces the installed copy. Uninstall from
+  Settings > Apps; settings (`%LOCALAPPDATA%\DcAcGui`) and logs are kept.
+- `msiexec /i DcAcGui-0.1.0-x64.msi INSTALLDESKTOPSHORTCUT=0` skips the desktop shortcut;
+  `/qb` installs with a progress bar only.
+- The version comes from `<Version>` in `DcAcGui.csproj`: raise it there before building a release.
+- The MSI is not code-signed, so SmartScreen may warn "Windows protected your PC" on another PC
+  (More info > Run anyway).
+
 `DcAcGui.exe --connect` connects at start over the link used last (handy for a shortcut);
 `--ble` / `--serial` pick the link and `--port COM9` the serial port, e.g.
 `DcAcGui.exe --serial --port COM9 --connect`. The window always opens maximized.

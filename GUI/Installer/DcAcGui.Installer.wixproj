@@ -1,0 +1,24 @@
+<!--
+  MSI installer for the DC-AC GUI (WiX Toolset v5, restored from NuGet; nothing to install
+  on the PC). Build it with build.ps1, which publishes the app first and passes these in:
+    PublishDir      folder with the self-contained publish of DcAcGui (ends in \)
+    ProductVersion  e.g. 0.1.0, taken from DcAcGui.csproj
+-->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.0.0</ProductVersion>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputName>DcAcGui-$(ProductVersion)-x64</OutputName>
+    <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$(PublishDir)</DefineConstants>
+    <!-- Expected warnings, harmless here:
+         ICE57  the shortcut components keep an HKCU key path (the usual WiX pattern) in a per-machine package
+         ICE61  AllowSameVersionUpgrades: a rebuilt MSI of the same version replaces the installed one
+         ICE69  the shortcuts point at DcAcGui.exe from another component of the same feature -->
+    <SuppressIces>ICE57;ICE61;ICE69</SuppressIces>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>
