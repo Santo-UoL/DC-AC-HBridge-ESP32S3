@@ -15,7 +15,7 @@
 #include "esp_task_wdt.h"
 #include "esp_system.h"
 
-#define FW_VERSION "0.8.1"
+#define FW_VERSION "0.8.2"
 
 #define DEFAULT_ILIM_A      3.0f    // software trip, |I|
 #define ILIM_MAX_A          3.5f    // ILIM must be below this: the INA240 output saturates near +3.6 A,
@@ -872,7 +872,7 @@ void setup() {
 
     float i0 = 0.0f;
     const bool calOk = sense.calibrateZero(&i0);
-    displayOk = display.begin();
+    displayOk = display.begin(FW_VERSION);
     if (!rec.begin()) out.println("WARN: recorder task failed");
     bleOk = ble.begin(BLE_DEVICE_NAME);
     out.println("\nDC-AC H-bridge controller, bridge OFF. Type HELP.");

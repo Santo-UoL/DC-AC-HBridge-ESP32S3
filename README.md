@@ -238,6 +238,11 @@ OK SD DEL LOG_0007.CSV FREE:29803MB                          (ERR SD DEL ... for
 
 ## LCD and touch control
 
+At power-up the screen shows the University of Leeds logo with **LIRMM** (Leeds Institute of Rheumatic
+and Musculoskeletal Medicine) beside it (under it in portrait), the firmware name and version, for
+1.8 s (`LCD_SPLASH_MS`); touches during that time are ignored. The logo is the white wordmark from the
+leeds.ac.uk header, stored as anti-aliased masks in `lib/StatusDisplay/LeedsLogo.h`.
+
 The on-board 1.47" LCD (JD9853, 172x320) is a touch control panel with three tabs at the top and the
 output state on the right (**ON** green, **OFF** grey, **FAULT** red; tap it while running to stop;
 in portrait it is a coloured lamp). The tabs are separated by thin `|` lines; a blue ring round the

@@ -8,6 +8,7 @@
 #include "FreeSansBold9pt7b.h"
 #include "FreeSansBold12pt7b.h"
 #include "FreeSansBold18pt7b.h"
+#include "LeedsLogo.h"
 
 static Arduino_DataBus* s_bus = nullptr;
 static Arduino_GFX*     s_lcd = nullptr;
@@ -214,7 +215,8 @@ static float linStep(float v, int dir, float st) {
 
 // ---------------------------------------------------------------- setup
 
-bool StatusDisplay::begin() {
+bool StatusDisplay::begin(const char* version) {
+    _version = version;
     _cmdQ = xQueueCreate(UI_CMD_QUEUE, UI_CMD_LEN);
 
     pinMode(LCD_PIN_BL, OUTPUT);
@@ -249,6 +251,7 @@ bool StatusDisplay::begin() {
         prefs.end();
     }
     _applyRotation(rot);
+    _drawSplash();   // on screen as soon as the backlight comes on; the task keeps it LCD_SPLASH_MS
 
     // Touch: reset, then read it from the display task
     pinMode(TP_PIN_RST, OUTPUT);
@@ -268,6 +271,55 @@ bool StatusDisplay::begin() {
     _ready = true;
 
     return xTaskCreatePinnedToCore(_taskEntry, "lcd", 8192, this, 1, nullptr, LCD_TASK_CORE) == pdPASS;
+}
+
+// Draw an 8-bit coverage mask in fg over bg (anti-aliased edges).
+static void drawMask(int16_t x0, int16_t y0, const uint8_t* m, int16_t w, int16_t h, uint16_t fg, uint16_t bg) {
+    const int fr = (fg >> 11) & 31, fgc = (fg >> 5) & 63, fb = fg & 31;
+    const int br = (bg >> 11) & 31, bgc = (bg >> 5) & 63, bb = bg & 31;
+    for (int16_t y = 0; y < h; y++) {
+        for (int16_t x = 0; x < w; x++) {
+            const int a = m[y * w + x];
+            if (!a) continue;
+            const uint16_t c = (uint16_t)(((br + (fr - br) * a / 255) << 11) |
+                                          ((bgc + (fgc - bgc) * a / 255) << 5) |
+                                          (bb + (fb - bb) * a / 255));
+            s_canvas->drawPixel(x0 + x, y0 + y, c);
+        }
+    }
+}
+
+// Boot screen: University of Leeds logo with LIRMM (Leeds Institute of
+// Rheumatic and Musculoskeletal Medicine) beside it, or under it in
+// portrait, then the firmware name and version.
+void StatusDisplay::_drawSplash() {
+    Arduino_Canvas* g = s_canvas;
+    const int16_t W = g->width(), H = g->height();
+    g->fillScreen(C_BG);
+    const char* kInst = "LIRMM";
+    const int16_t tw = textWidth(&FreeSansBold18pt7b, kInst);
+    int16_t subY;
+    if (W > H) {   // landscape: logo | LIRMM in one row
+        const int16_t lw = LEEDS_LOGO_LANDSCAPE_W, lh = LEEDS_LOGO_LANDSCAPE_H, gap = 8;
+        const int16_t x0 = (W - (lw + 2 * gap + 1 + tw)) / 2, y0 = 34;
+        drawMask(x0, y0, kLeedsLogoLandscape, lw, lh, C_TEXT, C_BG);
+        g->drawFastVLine(x0 + lw + gap, y0 - 2, lh + 4, C_LINE);
+        text(&FreeSansBold18pt7b, C_TEXT, x0 + lw + 2 * gap + 1, y0 + lh - 2, kInst);
+        subY = y0 + lh + 40;
+    } else {       // portrait: logo, line, LIRMM
+        const int16_t lw = LEEDS_LOGO_PORTRAIT_W, lh = LEEDS_LOGO_PORTRAIT_H, y0 = 80;
+        drawMask((W - lw) / 2, y0, kLeedsLogoPortrait, lw, lh, C_TEXT, C_BG);
+        g->drawFastHLine((W - lw) / 2, y0 + lh + 14, lw, C_LINE);
+        text(&FreeSansBold18pt7b, C_TEXT, W / 2, y0 + lh + 56, kInst, A_CENTER);
+        subY = y0 + lh + 110;
+    }
+    text(&FreeSansBold9pt7b, C_DIM, W / 2, subY, "DC-AC H-Bridge", A_CENTER);
+    if (_version) {
+        char v[24];
+        snprintf(v, sizeof(v), "firmware %s", _version);
+        text(&FreeSans9pt7b, C_DIM, W / 2, subY + 22, v, A_CENTER);
+    }
+    g->flush();
 }
 
 void IRAM_ATTR StatusDisplay::_onTouchInt() {
@@ -334,6 +386,8 @@ void StatusDisplay::_applyRotation(uint8_t r) {
 
 void StatusDisplay::_taskEntry(void* arg) {
     StatusDisplay* self = static_cast<StatusDisplay*>(arg);
+    vTaskDelay(pdMS_TO_TICKS(LCD_SPLASH_MS));   // boot logo drawn in begin()
+    s_tpInt = false;                            // touches on the logo screen are not commands
     TickType_t last = xTaskGetTickCount();
     uint32_t lastDrawMs = 0;
     bool dirty = true;

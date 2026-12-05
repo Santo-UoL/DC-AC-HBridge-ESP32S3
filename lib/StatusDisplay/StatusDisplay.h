@@ -28,6 +28,7 @@
 // left/right swipe on the screen or the ROT command, and kept in NVS.
 #define LCD_DEFAULT_ROTATION 1
 
+#define LCD_SPLASH_MS      1800    // boot logo (University of Leeds | LIRMM) shown this long
 #define LCD_REFRESH_MS     200
 #define LCD_TICK_MS        20      // touch polling period
 #define LCD_TASK_CORE      0       // loop(), the MCPWM ISR and the ADC stay on core 1
@@ -81,7 +82,7 @@ public:
     // Initialises panel and touch, then starts a low-priority task on
     // LCD_TASK_CORE that polls the touch and redraws. Returns false if the
     // panel or frame buffer could not be set up (firmware keeps running).
-    bool begin();
+    bool begin(const char* version = nullptr);   // version goes on the boot logo screen
 
     // Cheap: copies the snapshot under a spinlock. Call as often as you like.
     void publish(const StatusSnapshot& s);
@@ -110,6 +111,8 @@ public:
     enum Param : uint8_t { P_MODE, P_FREQ, P_TON, P_TOFF, P_DUTY, P_M, P_FC, P_RAMP, P_DT, P_ILIM };
 
 private:
+    void _drawSplash();
+    const char* _version = nullptr;
     // Touch targets, registered while drawing and hit-tested on touch.
     enum Zone : uint8_t { Z_NONE, Z_TAB_STATUS, Z_TAB_SET, Z_TAB_GRAPH, Z_GRAPH, Z_PILL, Z_RUN, Z_REC, Z_MINUS, Z_PLUS, Z_ROW0 };
     struct Rect { int16_t x, y, w, h; uint8_t id; };
