@@ -20,6 +20,15 @@
 #define PS_V_SAMPLE_US     2000      // voltages every 2 ms
 #define PS_WINDOW_US       100000    // averages / RMS published every 100 ms (5 cycles at 50 Hz)
 
+#define PS_SCOPE_MAX_N     250       // samples in one ISCOPE capture
+#define PS_SCOPE_MAX_US    250000    // a capture never blocks loop() longer than this
+
+// One scope sample: raw ADC millivolts, read back to back.
+struct PsScopeSample {
+    uint32_t tUs;      // from the first sample
+    uint16_t iMv, vaMv, vbMv, vinMv;
+};
+
 class PowerSense {
 public:
     void begin(int pinVin = PS_PIN_VIN, int pinI = PS_PIN_I,
@@ -33,6 +42,18 @@ public:
     // An offset outside PS_I_ZERO_MV +- PS_I_ZERO_TOL_MV is not applied (the
     // previous one stays) and false is returned; measuredMv gets the reading.
     bool calibrateZero(float* measuredMv = nullptr, int samples = 256);
+
+    // Blocking scope capture of I, VA, VB and VIN, one set every intervalUs
+    // (0 = as fast as the ADC goes, about 4 reads in ~100 us). n is clamped
+    // so the capture ends within PS_SCOPE_MAX_US. It still protects: it stops
+    // early and sets *tripped (1 = overcurrent, 2 = overvoltage) after two
+    // samples in a row over ilimA / vinMaxV (pass 0 to skip a check).
+    // Returns the number of samples taken.
+    int captureScope(PsScopeSample* buf, int n, uint32_t intervalUs, float ilimA, float vinMaxV,
+                     int* tripped);
+
+    float mvToAmps(float mv) const { return _mvToAmps(mv); }
+    static float mvToVolts(float mv) { return mv * (PS_DIVIDER_RATIO / 1000.0f); }
 
     float getLastCurrent() const { return _iLast; }  // newest sample, A
     bool  hasNewCurrent()        { bool f = _iNew; _iNew = false; return f; }

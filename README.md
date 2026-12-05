@@ -107,6 +107,7 @@ a reader, which stalled `loop()` (telemetry and BLE arrived every ~2 s, sampling
 | `SD LS` / `SD GET <file> [offset]` / `SD STOP` / `SD DEL <file>` | list, download, cancel a download, delete the card's files (see "SD card files over the link") |
 | `ROT <0..3>` | LCD orientation (same as swiping) |
 | `BLE` | BLE link status: name, address, connected, subscribed, MTU, connection interval, TX counters (`CMDDROP`: commands lost to a full queue), PHY |
+| `ISCOPE [us]` | scope capture of raw I, VA, VB, VIN (see "Scope capture"); USB or BLE only |
 | `TDBG ON` / `TDBG OFF` | log every touch press/release (position, zone, hold time) |
 | `STAT`, `VER`, `HELP` | `VER` also shows `RESET:<reason> UPTIME:<s>` |
 
@@ -120,6 +121,31 @@ RUN:1 MODE:SQ F:20000.000 D:80.0 TON:40.00 TOFF:10.00 FC:20000 M:0.000/0.800 DT:
 Changing `MODE`, `FC` or `DT` while running restarts the bridge.
 
 `OFF` first turns both low sides on for 50 us (the load current freewheels), then turns all four gates off.
+
+### Scope capture (`ISCOPE`)
+
+The telemetry only has 100 ms averages, which can't show whether each leg really switches or whether the
+current follows the output. `ISCOPE` reads I, VA, VB and VIN back to back, 250 times, and sends every
+sample to the link that asked (USB or BLE, paced like `SD GET`):
+
+```
+SCOPE:BEGIN N:250 DT:225.2 SPAN:56074 MODE:SQ F:50.000 RUN:1 I0:1648.9   (DT, SPAN in us)
+SCOPE:STAT I:-0.022/-0.002/0.010 VA:0.03/0.11/0.22 VB:0.01/0.10/0.19 VIN:0.07/0.12/0.19   (min/avg/max, A and V)
+SCOPE:COLS t_us,i_a,va_v,vb_v,vin_v
+SC:1,0.003,0.10,0.11,0.13                                              (250 lines)
+SCOPE:END N:250                         (or SCOPE:ABORT link lost|timeout)
+```
+
+- `ISCOPE` alone spaces the samples to cover two output periods; `ISCOPE <us>` sets the spacing
+  (0..1000 us, 0 = as fast as possible).
+- One set of four `analogReadMilliVolts` takes about 225 us, so that is the shortest real spacing
+  (`DT` reports what was achieved). Good for output frequencies up to about 200 Hz; at 20 kHz it only
+  samples the waveform at random points (min/max still show whether a leg ever goes high).
+- The capture blocks `loop()` for at most 250 ms, but checks every sample itself: two in a row over
+  `ILIM` or `VMAX` stop it and trip the fault as usual (`TRIP:` in the BEGIN line).
+- With the bridge running, a healthy SQ shows VA and VB swapping between ~0 V and ~VIN, and I
+  following the sign of VA − VB. Current near 0 A while VA − VB is several volts means no load
+  current flows through R13 (load not between OUTA and OUTB, or a leg not switching).
 
 ## Hardware notes
 

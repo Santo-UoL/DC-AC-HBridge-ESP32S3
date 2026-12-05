@@ -15,7 +15,7 @@
 #include "esp_task_wdt.h"
 #include "esp_system.h"
 
-#define FW_VERSION "0.8.0"
+#define FW_VERSION "0.8.1"
 
 #define DEFAULT_ILIM_A      3.0f    // software trip, |I|
 #define ILIM_MAX_A          3.5f    // ILIM must be below this: the INA240 output saturates near +3.6 A,
@@ -252,6 +252,8 @@ static void printHelp() {
         "  SD LS               list the files on the SD card\n"
         "  SD GET <file> [ofs] download a file (base64 SDD: lines) | SD STOP\n"
         "  SD DEL <file>       delete a file (not the one being recorded)\n"
+        "  ISCOPE [us]         scope: raw I, VA, VB, VIN samples (250 points, default\n"
+        "                      2 output periods, us 0..1000, 0 = fastest), USB/BLE only\n"
         "  TDBG ON | OFF       log every touch press/release\n"
         "  BLE                 BLE link status. Every command also works over BLE\n"
         "                      (Nordic UART Service, name DCAC-HBridge). Output turned\n"
@@ -461,6 +463,107 @@ static void pollSdFiles() {
     rec.jobAck();
 }
 
+// ---------------------------------------------------------------- ISCOPE
+//
+// ISCOPE captures I, VA, VB and VIN back to back (blocking, at most 250 ms;
+// the capture itself trips on overcurrent / overvoltage), then streams it to
+// the link that asked, paced like SD GET:
+//   SCOPE:BEGIN N:<n> DT:<us> SPAN:<us> MODE:<m> F:<hz> RUN:<0|1> I0:<mV>
+//   SCOPE:STAT I:<min>/<avg>/<max> VA:... VB:... VIN:...   (A and V)
+//   SCOPE:COLS t_us,i_a,va_v,vb_v,vin_v
+//   SC:<t_us>,<i_a>,<va_v>,<vb_v>,<vin_v>                  (n lines)
+//   SCOPE:END N:<n>   |   SCOPE:ABORT link lost|timeout
+
+#define SCOPE_LINES_PER_LOOP 8
+
+static PsScopeSample scopeBuf[PS_SCOPE_MAX_N];
+static struct {
+    bool active;
+    CmdSrc to;
+    uint16_t n, next;
+    uint32_t conn, lastMs;
+} sc;
+
+static void scopeLine(const char* fmt, ...) {
+    char l[160];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(l, sizeof(l), fmt, ap);
+    va_end(ap);
+    if (n > (int)sizeof(l) - 1) n = sizeof(l) - 1;
+    sdSend(sc.to, l, (size_t)n);
+}
+
+static void scopeCommand(char* arg) {
+    if (cmdSrc == CmdSrc::Touch) { out.println("ERR ISCOPE needs a PC link"); return; }
+    if (sc.active) { out.println("ERR ISCOPE still sending"); return; }
+    uint32_t us;
+    if (arg) {
+        char* end;
+        const long v = strtol(arg, &end, 10);
+        if (*end || v < 0 || v > 1000) { out.println("ERR ISCOPE [us 0..1000]"); return; }
+        us = (uint32_t)v;
+    } else {
+        // two output periods over the 250 points (50 Hz: 160 us)
+        const float f = bridge.getFrequency();
+        us = f > 0.0f ? (uint32_t)(2.0e6f / f / PS_SCOPE_MAX_N) : 100;
+        if (us > 1000) us = 1000;
+    }
+    const bool on = bridge.isRunning();
+    int tripped = 0;
+    const int n = sense.captureScope(scopeBuf, PS_SCOPE_MAX_N, us, on ? ilimA : 0.0f,
+                                     on ? vinMaxV : 0.0f, &tripped);
+    if (tripped && bridge.isRunning()) trip(tripped == 1 ? Fault::OverCurrent : Fault::OverVoltage);
+
+    float mn[4] = {1e9f, 1e9f, 1e9f, 1e9f}, mx[4] = {-1e9f, -1e9f, -1e9f, -1e9f}, sum[4] = {0, 0, 0, 0};
+    for (int k = 0; k < n; k++) {
+        const float v[4] = {sense.mvToAmps(scopeBuf[k].iMv), PowerSense::mvToVolts(scopeBuf[k].vaMv),
+                            PowerSense::mvToVolts(scopeBuf[k].vbMv), PowerSense::mvToVolts(scopeBuf[k].vinMv)};
+        for (int c = 0; c < 4; c++) {
+            if (v[c] < mn[c]) mn[c] = v[c];
+            if (v[c] > mx[c]) mx[c] = v[c];
+            sum[c] += v[c];
+        }
+    }
+    const uint32_t span = n > 1 ? scopeBuf[n - 1].tUs : 0;
+    sc = {};
+    sc.active = true;
+    sc.to = cmdSrc;
+    sc.n = (uint16_t)n;
+    sc.conn = ble.connCount();
+    sc.lastMs = millis();
+    scopeLine("SCOPE:BEGIN N:%d DT:%.1f SPAN:%lu MODE:%s F:%.3f RUN:%d I0:%.1f%s\n", n,
+              n > 1 ? (float)span / (n - 1) : 0.0f, (unsigned long)span, bridge.getModeName(),
+              bridge.getFrequency(), on, sense.getZeroMv(),
+              tripped == 1 ? " TRIP:OVERCURRENT" : tripped == 2 ? " TRIP:OVERVOLTAGE" : "");
+    scopeLine("SCOPE:STAT I:%.3f/%.3f/%.3f VA:%.2f/%.2f/%.2f VB:%.2f/%.2f/%.2f VIN:%.2f/%.2f/%.2f\n",
+              mn[0], sum[0] / n, mx[0], mn[1], sum[1] / n, mx[1], mn[2], sum[2] / n, mx[2],
+              mn[3], sum[3] / n, mx[3]);
+    scopeLine("SCOPE:COLS t_us,i_a,va_v,vb_v,vin_v\n");
+}
+
+static void pollScope() {
+    if (!sc.active) return;
+    const bool bleGone = sc.to == CmdSrc::Ble && (!ble.isSubscribed() || ble.connCount() != sc.conn);
+    if (bleGone || millis() - sc.lastMs > SD_DL_TIMEOUT_MS) {
+        sc.active = false;
+        if (bleGone) out.println("SCOPE:ABORT link lost");
+        else scopeLine("SCOPE:ABORT timeout\n");
+        return;
+    }
+    for (int k = 0; k < SCOPE_LINES_PER_LOOP && sc.next < sc.n && sdRoom(sc.to); k++) {
+        const PsScopeSample& s = scopeBuf[sc.next++];
+        scopeLine("SC:%lu,%.3f,%.2f,%.2f,%.2f\n", (unsigned long)s.tUs, sense.mvToAmps(s.iMv),
+                  PowerSense::mvToVolts(s.vaMv), PowerSense::mvToVolts(s.vbMv),
+                  PowerSense::mvToVolts(s.vinMv));
+        sc.lastMs = millis();
+    }
+    if (sc.next >= sc.n) {
+        scopeLine("SCOPE:END N:%u\n", sc.n);
+        sc.active = false;
+    }
+}
+
 static void setMsg(const char* m) {
     strncpy(lastMsg, m, sizeof(lastMsg) - 1);
     lastMsg[sizeof(lastMsg) - 1] = '\0';
@@ -592,6 +695,8 @@ static void handleCommand(char* line) {
         }
     } else if (!strcmp(cmd, "SD")) {
         sdCommand(arg);
+    } else if (!strcmp(cmd, "ISCOPE")) {
+        scopeCommand(arg);
     } else if (!strcmp(cmd, "TEL")) {
         bool ok = true;
         if (arg && (!strcmp(arg, "OFF") || !strcmp(arg, "0"))) telMs = 0;
@@ -805,6 +910,7 @@ void loop() {
     }
     pollRecorder();
     pollSdFiles();
+    pollScope();
     checkProtection();
     bridge.update();
     led.update();

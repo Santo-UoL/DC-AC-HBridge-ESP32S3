@@ -23,6 +23,44 @@ bool PowerSense::calibrateZero(float* measuredMv, int samples) {
     return true;
 }
 
+int PowerSense::captureScope(PsScopeSample* buf, int n, uint32_t intervalUs, float ilimA,
+                             float vinMaxV, int* tripped) {
+    if (tripped) *tripped = 0;
+    if (n > PS_SCOPE_MAX_N) n = PS_SCOPE_MAX_N;
+    if (intervalUs && n > (int)(PS_SCOPE_MAX_US / intervalUs)) n = PS_SCOPE_MAX_US / intervalUs;
+    if (n < 1) n = 1;
+    const float iLimMv = ilimA * PS_INA_GAIN * PS_SHUNT_OHMS * 1000.0f;
+    const float vMaxMv = vinMaxV * 1000.0f / PS_DIVIDER_RATIO;
+    int overI = 0, overV = 0;
+    const uint32_t t0 = micros();
+    uint32_t due = t0;
+    int k = 0;
+    for (; k < n; k++) {
+        if (intervalUs) {
+            while ((int32_t)(micros() - due) < 0) {}
+            due += intervalUs;
+        }
+        PsScopeSample& s = buf[k];
+        s.tUs = micros() - t0;
+        s.iMv = analogReadMilliVolts(_pinI);
+        s.vaMv = analogReadMilliVolts(_pinVa);
+        s.vbMv = analogReadMilliVolts(_pinVb);
+        s.vinMv = analogReadMilliVolts(_pinVin);
+        if (ilimA > 0.0f) {
+            overI = fabsf((float)s.iMv - _zeroMv) > iLimMv ? overI + 1 : 0;
+            if (overI >= 2) { if (tripped) *tripped = 1; k++; break; }
+        }
+        if (vinMaxV > 0.0f) {
+            overV = s.vinMv > vMaxMv ? overV + 1 : 0;
+            if (overV >= 2) { if (tripped) *tripped = 2; k++; break; }
+        }
+        if (micros() - t0 > PS_SCOPE_MAX_US) { k++; break; }   // free-running and slow
+    }
+    // the regular sampling restarts from now, not with a burst of late samples
+    _lastIUs = _lastVUs = micros();
+    return k;
+}
+
 bool PowerSense::update() {
     const uint32_t now = micros();
 
