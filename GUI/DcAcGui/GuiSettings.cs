@@ -21,6 +21,8 @@ public sealed class GuiSettings
     public bool AutoReconnect { get; set; } = true;   // reconnect by itself when the link drops
     public string? SdFolder { get; set; }        // where SD card downloads go (default Documents\DcAcGui\SD)
     public string? SkippedUpdate { get; set; }   // "don't remind me" for this GUI version at start
+    public string ScopeSpacing { get; set; } = "Auto";   // ISCOPE sample spacing: Auto, Fastest or µs
+    public string? ScopeFolder { get; set; }     // where scope captures are saved (default Documents\DcAcGui\Scope)
 
     public static GuiSettings Load()
     {

@@ -51,7 +51,7 @@ PC it is installed on needs no .NET runtime. Windows 10 2004 or later (x64) is r
 
 ## What it does
 
-- **Ribbon** (top): tabs **Home** and **SD Card**, the link state at the right end.
+- **Ribbon** (top): tabs **Home**, **SD Card** and **Scope**, the link state at the right end.
 - **Home > Connection**: link choice **BLE** / **USB serial** (only while disconnected, remembered), then:
   - BLE: Scan (5 s, lists every `DCAC*` board with address and RSSI), Connect / Disconnect.
     "auto" connects to the first board found; it also uses a bonded board that Windows still holds
@@ -84,6 +84,20 @@ PC it is installed on needs no .NET runtime. Windows 10 2004 or later (x64) is r
   The graphs: VIN and I RMS / I peak against time in the file, mouse wheel zooms, drag pans,
   double-click or Whole file shows all; the two graphs move together and show the values under the
   mouse; green strip = output on, amber dashes = events, listed below (click one to zoom to it).
+- **Scope tab** (firmware 0.8.1 or later): Capture sends `ISCOPE` and plots the 250 raw samples it
+  returns: VA, VB and VIN (dashed) in one graph, I in the other, against time in ms (signed axis, scaled
+  over the whole capture; click a legend entry to hide or show it, VA−VB is hidden at first). Mouse wheel
+  zooms, drag pans, double-click or Whole capture shows all; the two graphs move together, show the
+  values of the nearest sample and draw the sample points once zoomed in. Sample spacing: Auto (two
+  output periods), Fastest (about 225 µs per set) or a number of µs, 0..1000 (remembered).
+  Repeat takes a new capture 0.5 s after each one, until clicked again, an error or a lost link.
+  The side panel lists min / avg / max / p-p of I, VA, VB, VIN and VA−VB, and **Checks** says in words
+  whether each leg switches (goes below 25 % and above 50 % of VIN), whether current flows while the legs
+  differ, whether I follows the sign of VA−VB, whether the capture tripped the fault, and when there are
+  too few samples per period for the trace to mean anything. Save CSV writes `t_us,i_a,va_v,vb_v,vin_v`
+  with the `SCOPE:BEGIN` line as a `#` comment (default folder `Documents\DcAcGui\Scope`); Open CSV
+  shows one again. An `ISCOPE` typed in the console is shown here too. The `SC:` lines stay out of the
+  console; `SCOPE:BEGIN` / `END` / `ABORT` are logged there.
 - **Console**: all board output (telemetry hidden unless "Show telemetry"), a command box with
   history, quick STAT / VER / HELP.
 - **PC CSV log**: same columns as the SD card log plus `pc_time`, `fc_hz`, `m_target`, `sd_rec`;
@@ -114,6 +128,8 @@ PC it is installed on needs no .NET runtime. Windows 10 2004 or later (x64) is r
 | `RibbonBar.cs` | the ribbon: tab row, groups of large buttons with Segoe MDL2 glyphs |
 | `SdCardPage.cs` | SD Card tab: file list, download / delete, plot; `LogFile` reads a log CSV |
 | `LogChart.cs` | static chart of a log file with zoom, pan, hover and event marks |
+| `ScopePage.cs` | Scope tab: ISCOPE capture, stats, checks, CSV save / open |
+| `ScopeChart.cs` | chart of one capture: signed Y, time in ms, zoom, pan, hover, legend toggles |
 | `CsvLogger.cs` | PC-side CSV |
 | `GuiSettings.cs` | settings kept between runs |
 | `app.ico`, `make_icon.py` | app icon; regenerate with `python make_icon.py app.ico preview.png` (Pillow) |

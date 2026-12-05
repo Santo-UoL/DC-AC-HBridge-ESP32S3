@@ -58,6 +58,10 @@ public sealed class MainForm : Form
     SdCardPage _sd = null!;
     Button btnSdRefresh = null!, btnSdDownload = null!, btnSdDelete = null!, btnSdCancel = null!;
     Button btnSdOpen = null!, btnSdFolder = null!, btnSdChoose = null!, btnSdReset = null!;
+    ScopePage _scope = null!;
+    ComboBox cmbScopeDt = null!;
+    Button btnScopeCapture = null!, btnScopeRepeat = null!, btnScopeSave = null!, btnScopeOpen = null!;
+    Button btnScopeFolder = null!, btnScopeReset = null!;
 
     // state + readouts
     Label lblState = null!, lblStateSub = null!;
@@ -192,14 +196,20 @@ public sealed class MainForm : Form
             Visible = false,
         };
         _sd.StateChanged += (_, _) => UpdateEnabled();
+        _scope = new ScopePage(cmd => SendAsync(cmd, quiet: true), () => _link.IsConnected, Log, _tip, _settings)
+        {
+            Visible = false,
+        };
+        _scope.StateChanged += (_, _) => { ShowRepeat(); UpdateEnabled(); };
         _ribbon.PageChanged += (_, page) =>
         {
-            bool home = page == "Home";
-            _homeBody.Visible = home;
-            _sd.Visible = !home;
+            _homeBody.Visible = page == "Home";
+            _sd.Visible = page == "SD Card";
+            _scope.Visible = page == "Scope";
         };
 
         Controls.Add(_sd);
+        Controls.Add(_scope);
         Controls.Add(_homeBody);
         Controls.Add(status);
         Controls.Add(_ribbon);
@@ -218,6 +228,7 @@ public sealed class MainForm : Form
         // ---- Home: connection, recording, charts
         var home = _ribbon.AddPage("Home");
         var sdPage = _ribbon.AddPage("SD Card");
+        var scopePage = _ribbon.AddPage("Scope");
 
         cmbLink = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cmbLink.Items.AddRange(new object[] { "BLE", "USB serial" });
@@ -317,6 +328,75 @@ public sealed class MainForm : Form
         btnSdReset.Click += (_, _) => _sd.ResetZoom();
         _tip.SetToolTip(btnSdReset, "Zoom the graphs out to the whole file (same as double-clicking a graph).");
         AttachDisabledTips(RibbonBar.AddGroup(sdPage, "Graph", btnSdReset));
+
+        // ---- Scope: one raw capture of I, VA, VB, VIN (ISCOPE, firmware 0.8.1)
+        cmbScopeDt = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown };
+        cmbScopeDt.Items.AddRange(new object[] { "Auto", "Fastest", "250 µs", "500 µs", "1000 µs" });
+        cmbScopeDt.Text = _settings.ScopeSpacing;
+        cmbScopeDt.TextChanged += (_, _) =>
+        {
+            if (!ScopePage.TryParseSpacing(cmbScopeDt.Text, out _)) return;
+            _settings.ScopeSpacing = cmbScopeDt.Text.Trim();
+            _settings.Save();
+        };
+        var dtLabel = new Label { Text = "Sample spacing", ForeColor = CGrey, Height = 18, TextAlign = ContentAlignment.BottomLeft };
+        _tip.SetToolTip(cmbScopeDt, "Time between samples (ISCOPE [us]):\n" +
+            "Auto: 250 samples over two output periods (50 Hz: 160 µs).\n" +
+            "Fastest: back to back, about 225 µs per set (DT in the header shows what was achieved).\n" +
+            "Or type a number of µs, 0..1000. A capture lasts at most 250 ms.\n" +
+            "Above roughly 200 Hz output the samples land at random points of the waveform.");
+        btnScopeCapture = RibbonButton("Capture", '\uE722');
+        btnScopeCapture.Click += async (_, _) => await ScopeCaptureAsync();
+        _tip.SetToolTip(btnScopeCapture, "Take one capture: the board reads I, VA, VB and VIN 250 times and sends them (ISCOPE).\n" +
+            "The board's loop pauses for up to 250 ms meanwhile; it still checks ILIM and VMAX on every sample.");
+        btnScopeRepeat = RibbonButton("Repeat", '\uE8EE');
+        btnScopeRepeat.Click += async (_, _) =>
+        {
+            _scope.Repeat = !_scope.Repeat;
+            ShowRepeat();
+            if (_scope.Repeat && !_scope.Capturing) await ScopeCaptureAsync();
+        };
+        _tip.SetToolTip(btnScopeRepeat, "When on (green), a new capture starts 0.5 s after each one ends, like a scope's\n" +
+            "run mode. Stops on an error or when the link drops. Click again to stop.");
+        AttachDisabledTips(RibbonBar.AddGroup(scopePage, "Capture", RibbonBar.Stack(110, dtLabel, cmbScopeDt), btnScopeCapture, btnScopeRepeat));
+        ShowRepeat();
+
+        btnScopeSave = RibbonButton("Save CSV", '\uE74E');
+        btnScopeSave.Click += (_, _) => _scope.SaveCsv(this);
+        _tip.SetToolTip(btnScopeSave, "Save the capture shown to a CSV on this PC (t_us,i_a,va_v,vb_v,vin_v,\n" +
+            "with the SCOPE:BEGIN line as a # comment at the top).");
+        btnScopeOpen = RibbonButton("Open CSV", '\uE8E5');
+        btnScopeOpen.Click += (_, _) => _scope.OpenCsv(this);
+        _tip.SetToolTip(btnScopeOpen, "Show a scope capture saved earlier.");
+        btnScopeFolder = RibbonButton("Open folder", '\uE838');
+        btnScopeFolder.Click += (_, _) => _scope.OpenFolder();
+        _tip.SetToolTip(btnScopeFolder, "Open the folder of saved scope captures in Explorer.");
+        AttachDisabledTips(RibbonBar.AddGroup(scopePage, "On this PC", btnScopeSave, btnScopeOpen, btnScopeFolder));
+
+        btnScopeReset = RibbonButton("Whole capture", '\uE740');
+        btnScopeReset.Click += (_, _) => _scope.ResetZoom();
+        _tip.SetToolTip(btnScopeReset, "Zoom the graphs out to the whole capture (same as double-clicking a graph).");
+        AttachDisabledTips(RibbonBar.AddGroup(scopePage, "Graph", btnScopeReset));
+    }
+
+    void ShowRepeat()
+    {
+        bool on = _scope?.Repeat == true;
+        RibbonBar.Style(btnScopeRepeat, "Repeat", '\uE8EE', on ? null : CGrey);
+        btnScopeRepeat.BackColor = on ? Color.FromArgb(232, 245, 240) : Color.White;
+    }
+
+    async Task ScopeCaptureAsync()
+    {
+        if (!ScopePage.TryParseSpacing(cmbScopeDt.Text, out int? us))
+        {
+            _scope.Repeat = false;
+            ShowRepeat();
+            stStatus.Text = "Sample spacing: Auto, Fastest or a number of µs from 0 to 1000.";
+            stStatus.ForeColor = CRed;
+            return;
+        }
+        await _scope.CaptureAsync(us);
     }
 
     static Panel Card(string caption, int height)
@@ -808,6 +888,7 @@ public sealed class MainForm : Form
         chartV.FrozenAt = chartI.FrozenAt = frozen;
         chartV.Invalidate(); chartI.Invalidate();
         _sd.OnConnectionChanged(up);
+        _scope.OnConnectionChanged(up);
         if (up)
         {
             foreach (var r in _rows) if (r != rowIlim && r != rowVmax) r.Dirty = false;
@@ -891,7 +972,7 @@ public sealed class MainForm : Form
             OnTelemetry(t);
             return;
         }
-        if (_sd.HandleLine(line)) return;
+        if (_sd.HandleLine(line) || _scope.HandleLine(line)) return;
         Log(line);
         if (line.StartsWith("OK OFF", StringComparison.Ordinal)) _offWait?.TrySetResult(true);
         else if (line.StartsWith("OK ILIM", StringComparison.Ordinal) && _pendingIlim is decimal il)
@@ -920,7 +1001,8 @@ public sealed class MainForm : Form
             stStatus.Text = "Board: " + line;
             stStatus.ForeColor = CRed;
         }
-        if (line.StartsWith("> SD ", StringComparison.Ordinal)) return;   // file transfer commands: not CSV events
+        // file transfer and scope commands: not CSV events
+        if (line.StartsWith("> SD ", StringComparison.Ordinal) || line.StartsWith("> ISCOPE", StringComparison.Ordinal)) return;
         if (line.StartsWith("> ", StringComparison.Ordinal) || line.StartsWith("ERR", StringComparison.Ordinal)
             || line.StartsWith("FAULT:", StringComparison.Ordinal) || line.StartsWith("OK ON", StringComparison.Ordinal))
             _csv?.Event(line);
@@ -1040,6 +1122,10 @@ public sealed class MainForm : Form
         btnSdDelete.Enabled = sdIdle && _sd.SelectedFile != null && !_sd.SelectedIsRecording;
         btnSdCancel.Enabled = _sd.Transferring;
         btnSdReset.Enabled = _sd.HasPlot;
+        btnScopeCapture.Enabled = up && !_scope.Capturing;
+        btnScopeRepeat.Enabled = up || _scope.Repeat;
+        btnScopeSave.Enabled = _scope.HasData;
+        btnScopeReset.Enabled = _scope.HasData;
         _tip.SetToolTip(btnSdChoose, "Choose where SD files are saved (now: " + _sd.LocalFolder + ").");
     }
 
